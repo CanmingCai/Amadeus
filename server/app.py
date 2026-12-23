@@ -765,6 +765,13 @@ async def bootstrap(port: int = 17777, *,
         # polling look like a backend failure in every access log.
         return wallpaper_h.bridge_info()
 
+    @app.get("/car/scene.json")
+    async def car_scene():
+        # Presentation only: asset paths already readable under /assets.
+        from render.car_scene import build_car_scene
+
+        return await asyncio.to_thread(build_car_scene)
+
     @app.get("/render/web/{rel_path:path}")
     async def render_web_asset(rel_path: str):
         return _project_file_response(Path(ROOT) / "render" / "web", rel_path)

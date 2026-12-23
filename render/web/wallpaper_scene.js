@@ -24,6 +24,23 @@
     };
   }
 
+  // Zoom the same art so one image rectangle [x, y, w, h] fills the screen as far as it can.
+  // The art still covers the whole screen, so a rectangle near an edge may sit off centre.
+  function focusTransform(imageWidth, imageHeight, screenWidth, screenHeight, rect) {
+    const [x, y, width, height] = rect;
+    const cover = coverTransform(imageWidth, imageHeight, screenWidth, screenHeight);
+    const scale = Math.max(cover.scale, Math.min(screenWidth / width, screenHeight / height));
+    const place = (screen, image, centre) =>
+      Math.min(0, Math.max(screen - image * scale, screen / 2 - centre * scale));
+    return {
+      scale,
+      x: place(screenWidth, imageWidth, x + width / 2),
+      y: place(screenHeight, imageHeight, y + height / 2),
+      width: imageWidth * scale,
+      height: imageHeight * scale,
+    };
+  }
+
   function callRender(method, args) {
     if (!window.renderApp || typeof window.renderApp[method] !== "function") {
       console.warn("[WallpaperScene] renderApp method unavailable:", method);
@@ -1775,6 +1792,7 @@
     _tickerBound: null,
     _points: null,
     _crtBounds: null,
+    _focusRect: null,
     _defaultSubtitleEnabled: false,
     _time: 0,
     _speakingGate: 0,
@@ -2088,8 +2106,16 @@
     _imageTransform() {
       const screen = this.app.screen;
       const imgSize = this.cfg.img_size || [screen.width, screen.height];
-      return coverTransform(Math.max(1, Number(imgSize[0]) || 1), Math.max(1, Number(imgSize[1]) || 1),
-        screen.width, screen.height);
+      const width = Math.max(1, Number(imgSize[0]) || 1), height = Math.max(1, Number(imgSize[1]) || 1);
+      return this._focusRect
+        ? focusTransform(width, height, screen.width, screen.height, this._focusRect)
+        : coverTransform(width, height, screen.width, screen.height);
+    },
+
+    // null shows the whole scene.
+    setFocusRect(rect) {
+      this._focusRect = rect || null;
+      this.layout();
     },
 
     _placeBackdrop(sprite) {
