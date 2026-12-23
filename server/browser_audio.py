@@ -26,6 +26,8 @@ from typing import Any
 import numpy as np
 from starlette.websockets import WebSocketDisconnect
 
+from config.background_tasks import spawn_background
+
 logger = logging.getLogger(__name__)
 
 CAPTURE_SAMPLE_RATE = 16000
@@ -181,9 +183,10 @@ class BrowserAudio:
         previous, self._link = self._link, link
         logger.info("browser audio attached%s", " (replaced another page)" if previous else "")
         self._microphone.use_capture(link.microphone)
-        await self._select_output()
-        tasks = [asyncio.create_task(link.send_loop()), asyncio.create_task(link.receive_loop())]
+        tasks: list[asyncio.Task] = []
         try:
+            await self._select_output()
+            tasks = [asyncio.create_task(link.send_loop()), asyncio.create_task(link.receive_loop())]
             if previous is not None:
                 await self._close_replaced(previous)
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -194,9 +197,11 @@ class BrowserAudio:
         finally:
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
             if self._link is link:
-                await self._detach()
+                self._link = None
+                # The server may cancel this handler while it closes the socket;
+                # local audio has to come back regardless.
+                await asyncio.shield(spawn_background(self._detach()))
 
     @staticmethod
     async def _close_replaced(link: _BrowserLink) -> None:
@@ -206,9 +211,9 @@ class BrowserAudio:
             logger.debug("replaced browser audio socket was already gone", exc_info=True)
 
     async def _detach(self) -> None:
-        self._link = None
         logger.info("browser audio detached; local audio restored")
-        self._microphone.use_capture(None)
+        if self._link is None:
+            self._microphone.use_capture(None)
         # End the browser's turn before the local speaker returns, so the rest
         # of a reply is never spoken in a room the listener is not in.
         try:
