@@ -17,7 +17,7 @@ Model 3，**尚未在实车上测试**。
 
 | 情况 | 结果 |
 | --- | --- |
-| 有视频包，且浏览器支持 WebCodecs | 视频画面（未用真实视频包验证） |
+| 有视频包，且浏览器支持 WebCodecs | 视频画面 |
 | 没有 `VideoDecoder`、编码不支持或没有视频包 | 现有 KTX2 静态贴图 |
 | 没有可用的角色素材包 | 只显示场景，并给出提示 |
 | 没有 WebGL | 静态背景图，并给出提示 |
@@ -32,11 +32,17 @@ Model 3，**尚未在实车上测试**。
 
 ## 推测值，待实车确认
 
-- 30 帧、分辨率倍率 1、贴图抽帧：可在网址里用 `renderMaxFps`、`renderMaxResolution`、
+- 有 `VideoDecoder` 时 30 帧，没有时 12 帧；分辨率倍率 1、贴图抽帧：可在网址里用 `renderMaxFps`、`renderMaxResolution`、
   `renderTextureSampling` 覆盖。
 - 贴图内存上限 512 MiB：`render/car_scene.py` 的 `CAR_FRAME_BUDGET_MIB`；
   设置了 `RENDER_FRAME_BUDGET_MIB` 时以设置为准。
 - 按钮放在左侧，方便左舵车驾驶位。
+
+## 流量
+
+每张贴图约 0.4 MB。限速 20 Mbps、使用真实角色包、没有 `VideoDecoder` 时，桌面
+Chromium 第一分钟下载约 100–125 MB，动作平均每秒更新约 6–9 次。下载过的贴图留在
+浏览器缓存里，之后流量会下降。角色大约 9–15 秒后出现。车载网络请先留意流量。
 
 ## 在电脑上预览
 

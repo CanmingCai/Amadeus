@@ -726,6 +726,12 @@
       if (this.active) this.deactivate();
     },
 
+    // A direct touch brings the foreground character back for a full quiet period.
+    wake() {
+      if (!this.speaking) this.lastSpeechEndedAt = Date.now();
+      this.noteActivity();
+    },
+
     setSpeaking(speaking) {
       const wasSpeaking = this.speaking;
       this.speaking = !!speaking;
@@ -2545,6 +2551,7 @@
     setCanvasPresentation(profile) { desktopScene.setCanvasPresentation(profile || {}); },
     setAttention(payload) { desktopScene.setAttention(payload || {}); },
     toggleCanvas() { desktopScene.toggleCanvas(); },
+    wake() { scenarioRuntime.wake(); },
     setDefaultSubtitleEnabled(enabled) { desktopScene.setDefaultSubtitleEnabled(enabled); },
 
     configureCharacter(config) {

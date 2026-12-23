@@ -20,7 +20,7 @@ def _urls(value):
     elif isinstance(value, list):
         for item in value:
             yield from _urls(item)
-    elif isinstance(value, str) and ("/" in value) and value.endswith((".png", ".ktx2", "/")):
+    elif isinstance(value, str) and ("/" in value) and value.split("?")[0].endswith((".png", ".ktx2", "/")):
         yield value
 
 
@@ -36,6 +36,7 @@ def scenario(tmp_path, monkeypatch):
     }), encoding="utf-8")
     monkeypatch.setattr(scene_assets, "_PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(scene_assets, "_RUNTIME_SCENARIOS", runtime)
+    monkeypatch.setattr(scene_assets, "_PROJECT_KEYBOARD_SFX", tmp_path / "none.wav")
     return tmp_path
 
 
@@ -49,15 +50,18 @@ def test_scenario_urls_follow_the_page_origin_or_the_loopback_port(scenario):
         "http://127.0.0.1:17777/assets/scenarios/runtime/scenario_backplate.png")
 
 
-def test_installed_character_is_named_only_by_root_relative_urls(monkeypatch):
+def test_installed_character_is_named_only_by_root_relative_urls(tmp_path, monkeypatch):
+    monkeypatch.setattr(scene_assets, "_RUNTIME_SCENARIOS", tmp_path / "none")
+    monkeypatch.setattr(scene_assets, "_SCENARIO_SOURCE_ROOT", tmp_path / "none")
     monkeypatch.setattr(spriteforge_animator, "SPRITEFORGE_RUNTIME_ROOT", MINIMAL_PACK)
+    monkeypatch.setattr(car_scene, "_pack_version", lambda: "pack1")
     scene = car_scene.build_car_scene()
 
     assert scene["characterInstalled"] is True
     text = json.dumps(scene)
     assert "127.0.0.1" not in text and "localhost" not in text and "file:" not in text
     urls = list(_urls(scene))
-    assert "/examples/character-pack-minimal/textures/placeholder.ktx2" in urls
+    assert "/examples/character-pack-minimal/textures/placeholder.ktx2?v=pack1" in urls
     assert all(url.startswith("/") for url in urls)
 
     # Clips must be registered before the graph starts playing its root node.

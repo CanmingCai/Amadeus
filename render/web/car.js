@@ -19,7 +19,8 @@
   // Estimates until the page is measured in the car. The renderer reads them
   // from the query string, so any of them can be overridden in the address.
   const RENDER_DEFAULTS = {
-    renderMaxFps: "30",
+    // Without video every pose is its own ~0.4 MB texture, so ask for fewer.
+    renderMaxFps: "VideoDecoder" in window ? "30" : "12",
     renderMaxResolution: "1",
     renderTextureSampling: "1",
     wallpaperSubtitle: "0", // Its text is sized for a desktop; the page has its own.
@@ -80,13 +81,14 @@
       const labels = new Set(graph.graph.nodes.map((node) => node.label));
       const entries = graph.config.emotionEntryByIntent;
       const expressions = [
-        ["思考", "thinking_trans"], ["微笑", entries.smile], ["害羞", entries.shy],
+        ["严肃", "speaking_trans"], ["微笑", entries.smile], ["害羞", entries.shy],
         ["惊讶", entries.surprise], ["生气", entries.angry], ["难过", entries.sad],
       ].filter(([, label]) => labels.has(label));
       let next = 0, releaseTimer = 0;
       $("expression").disabled = expressions.length === 0;
       $("expression").onclick = () => {
         const [name, label] = expressions[next++ % expressions.length];
+        app.wake(); // She may be out of the foreground in an ambient scene.
         app.triggerCharacterIntent(label);
         setKey("expression", name);
         clearTimeout(releaseTimer);
@@ -166,6 +168,39 @@
     });
   }
 
+  // The renderer cancels a texture once its moment has passed. On a slow link
+  // that would discard almost every download, so let each one that has started
+  // finish into the browser cache: the next loop of the clip plays from there.
+  function keepTextureDownloads() {
+    const MAX_RUNNING = 3; // Leaves connections free for video and live events.
+    const adapter = window.PIXI.settings.ADAPTER, direct = adapter.fetch;
+    const running = new Map();
+    let waiting = [];
+
+    const pump = () => {
+      while (waiting.length && running.size < MAX_RUNNING) {
+        const { url, init, resolve, reject } = waiting.shift();
+        const job = fetch(url, { headers: init.headers, cache: "force-cache" })
+          .then(async (response) => ({ response, bytes: await response.arrayBuffer() }))
+          .finally(() => { running.delete(url); pump(); });
+        running.set(url, job);
+        job.then(resolve, reject);
+      }
+    };
+    adapter.fetch = (url, init) => {
+      if (!/\.ktx2\?v=/.test(url)) return direct(url, init);
+      return new Promise((resolve, reject) => {
+        const request = { url, init, resolve, reject };
+        init.signal.addEventListener("abort", () => {
+          waiting = waiting.filter((other) => other !== request);
+          reject(init.signal.reason);
+        }, { once: true });
+        if (running.has(url)) running.get(url).then(resolve, reject);
+        else { waiting.push(request); pump(); }
+      }).then(({ response, bytes }) => new Response(bytes, response));
+    };
+  }
+
   function watchFirstFrame() {
     setNotice("正在加载角色…");
     const poll = setInterval(() => {
@@ -188,6 +223,7 @@
       setNotice("此浏览器无法使用 WebGL，只能显示静态背景。");
       return;
     }
+    keepTextureDownloads();
     window.addEventListener("amadeus-character-status", ({ detail }) => {
       const mode = detail.diagnostic?.frame_source?.mode;
       $("source").textContent = !scene.characterInstalled ? "无角色素材"

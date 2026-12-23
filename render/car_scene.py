@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from config import settings
-from config.asset_paths import SPRITEFORGE_RUNTIME_ROOT
+from config.asset_paths import SPRITEFORGE_RUNTIME_MANIFEST, SPRITEFORGE_RUNTIME_ROOT
 from render.frame_video import frame_source_config
 from render.spriteforge_animator import SpriteForgeAnimator
 from wallpaper.scene_assets import (
@@ -38,13 +38,21 @@ def _page_url(url: str) -> str:
 
 
 class _CallRecorder:
-    """Render host that records the animator's calls instead of showing them."""
+    """Render host that records the animator's calls instead of showing them.
 
-    def __init__(self) -> None:
+    ``version`` changes when the character pack is reinstalled. The page keeps
+    textures in the browser cache without asking again, so it is in their URLs.
+    """
+
+    def __init__(self, version: str) -> None:
+        self._version = version
         self.calls: list[dict[str, Any]] = []
 
     def call(self, method: str, *args: Any) -> None:
         self.calls.append({"method": method, "args": list(args)})
+
+    def _textures(self, urls: list[str]) -> list[str]:
+        return [f"{_page_url(url)}?v={self._version}" for url in urls]
 
     def set_mode(self, mode: str) -> None:
         self.call("setMode", mode)
@@ -53,7 +61,7 @@ class _CallRecorder:
         self.call("setIdleAnimation", enabled)
 
     def load_sprite_frames(self, emotion: str, urls: list[str]) -> None:
-        self.call("loadSpriteFrames", emotion, [_page_url(url) for url in urls])
+        self.call("loadSpriteFrames", emotion, self._textures(urls))
 
     def set_idle_frame_interval_ms(self, emotion: str, interval_ms: int) -> None:
         self.call("setIdleFrameIntervalMs", emotion, interval_ms)
@@ -63,7 +71,7 @@ class _CallRecorder:
 
     def load_mouth_config(self, label: str, config: dict) -> None:
         self.call("loadMouthConfig", label,
-                  {**config, "frameUrls": [_page_url(url) for url in config["frameUrls"]]})
+                  {**config, "frameUrls": self._textures(config["frameUrls"])})
 
     def load_spriteforge_graph(self, payload: dict) -> None:
         self.call("loadSpriteForgeGraph", payload)
@@ -82,6 +90,13 @@ def _frame_source() -> dict:
     return source
 
 
+def _pack_version() -> str:
+    try:
+        return f"{SPRITEFORGE_RUNTIME_MANIFEST.stat().st_mtime_ns:x}"
+    except FileNotFoundError:
+        return ""  # No pack, so no texture URLs either.
+
+
 def build_car_scene() -> dict[str, Any]:
     scenario = _prepare_scenario_payload(None)
     # Scenario clips are full-screen PNG sequences; the car shows their stills.
@@ -90,7 +105,7 @@ def build_car_scene() -> dict[str, Any]:
     # The page has no sound of its own yet.
     scenario["keyboardSfxUrl"] = ""
 
-    recorder = _CallRecorder()
+    recorder = _CallRecorder(_pack_version())
     recorder.call("initDesktopScene", {
         "backgroundUrl": _asset_url(None, _PROJECT_WALLPAPER),
         "ambientLowUrl": _asset_url(None, _PROJECT_AMBIENT_LOW) if _PROJECT_AMBIENT_LOW.exists() else "",
