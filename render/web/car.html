@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Amadeus 车机</title>
+  <link rel="stylesheet" href="./car.css" />
+</head>
+<body>
+  <main id="stage">
+    <div id="canvas-container"></div>
+    <p id="subtitle" role="status" hidden></p>
+    <p id="notice" role="alert" hidden></p>
+  </main>
+
+  <nav id="dock" aria-label="画面控制">
+    <button type="button" id="view" disabled aria-pressed="true"><b>镜头</b><span>近景</span></button>
+    <button type="button" id="expression" disabled><b>表情</b><span>待机</span></button>
+    <button type="button" id="motion" disabled aria-pressed="true"><b>动作</b><span>开</span></button>
+    <button type="button" id="captions" disabled aria-pressed="true"><b>字幕</b><span>开</span></button>
+    <button type="button" id="fullscreen" hidden><b>全屏</b><span>进入</span></button>
+    <p id="status">
+      <span id="link">仅画面</span>
+      <span id="source"></span>
+    </p>
+  </nav>
+
+  <div id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-title">
+    <h1 id="gate-title">请在驻车后使用</h1>
+    <p>此页面无法读取车辆挡位或车速。请确认车辆已挂 P 挡。</p>
+    <button type="button" id="start">已驻车，开始</button>
+    <small>非官方项目，仅供非商业学习、研究与演示。©MAGES./NITRO PLUS</small>
+  </div>
+
+  <script src="./car.js"></script>
+</body>
+</html>

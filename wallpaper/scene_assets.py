@@ -12,6 +12,7 @@ import os
 import shutil
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from config.asset_paths import (
     AUDIO_ROOT,
@@ -190,9 +191,10 @@ def _is_inside_project(path: Path) -> bool:
         return False
 
 
-def _asset_url(port: int, path: Path) -> str:
+def _asset_url(port: int | None, path: Path) -> str:
+    """URL on the loopback asset server, or on the page's own origin when ``port`` is None."""
     rel = path.resolve().relative_to(_PROJECT_ROOT).as_posix()
-    return f"http://127.0.0.1:{port}/{rel}"
+    return f"/{quote(rel)}" if port is None else f"http://127.0.0.1:{port}/{rel}"
 
 
 def _prepare_background_asset() -> Optional[Path]:
@@ -254,7 +256,7 @@ def _scenario_manifest_fps(path: Path) -> float:
     return 30.0
 
 
-def _frame_urls(port: int, directory: Path) -> list[str]:
+def _frame_urls(port: int | None, directory: Path) -> list[str]:
     frames = sorted(directory.glob("*.png"), key=lambda p: p.name.lower())
     return [_asset_url(port, frame) for frame in frames if frame.is_file()]
 
@@ -274,11 +276,11 @@ def _first_frame_sequence_dir(path: Path) -> Optional[Path]:
     return None
 
 
-def _scenario_frames_payload(port: int, directory: Path) -> dict:
+def _scenario_frames_payload(port: int | None, directory: Path) -> dict:
     return {"type": "frames", "frames": _frame_urls(port, directory), "fps": _scenario_manifest_fps(directory)}
 
 
-def _scenario_resource_payload(port: int, runtime_root: Path, resource: str) -> dict:
+def _scenario_resource_payload(port: int | None, runtime_root: Path, resource: str) -> dict:
     rel = Path(str(resource or "").replace("\\", "/"))
     path = (runtime_root / rel).resolve()
     frame_dir = _first_frame_sequence_dir(path)
@@ -390,7 +392,7 @@ def _prepare_scenario_backplate(src_root: Path, runtime_root: Path) -> tuple[Opt
                 pass
 
 
-def _prepare_scenario_payload(port: int) -> dict:
+def _prepare_scenario_payload(port: int | None) -> dict:
     src_root = _SCENARIO_SOURCE_ROOT
     runtime_graph = _RUNTIME_SCENARIOS / _SCENARIO_GRAPH_NAME
     if runtime_graph.exists():
