@@ -137,8 +137,12 @@ if ROOT not in sys.path:
 
 from server.log_encoding import install_mojibake_repair_filter, install_stdio_mojibake_repair
 from server.local_auth import LocalAuthPolicy, clear_inherited_auth_environment
+from server.remote_access import (
+    RemoteAccessConfig, RemoteAccessConfigurationError, RemoteAccessServer, RemoteServices,
+    clear_inherited_remote_environment,
+)
 from config.development import development_server_origin
-from config.environment import load_project_environment
+from config.environment import ConfigurationError, load_project_environment
 
 from config import settings
 from config.log_privacy import protected_text
@@ -353,6 +357,40 @@ def _http_request_authenticated(headers, auth_policy: LocalAuthPolicy) -> bool:
     return auth_policy.authenticate(headers) is not None
 
 
+def _remote_access_config(environment) -> RemoteAccessConfig | None:
+    """Read the optional remote entry; bad input keeps only that entry off."""
+
+    try:
+        return RemoteAccessConfig.from_environment(environment)
+    except (ConfigurationError, RemoteAccessConfigurationError) as exc:
+        logger.error("remote access stays off: %s", exc)
+        return None
+
+
+async def _answer_remote_chat(messages: list[dict[str, str]]) -> str:
+    """Ask the selected Chat model for words only.
+
+    This does not enter Main Chat: no Session, memory, Work, Provider or AUIP
+    owner sees the message, and control tags in the answer are dropped as text.
+    """
+
+    from llm import client as llm_client
+    from llm.prompts import finalize_system_prompt_language, get_system_prompt
+    from llm.stream_parser import clean_presentation_sentence
+
+    system = finalize_system_prompt_language(get_system_prompt("base"))
+    answer = await asyncio.to_thread(
+        llm_client.remote_llm_messages_query,
+        [{"role": "system", "content": system}, *messages],
+        json_output=False,
+        temperature=settings.COOPERATIVE_CHAT_TEMPERATURE,
+        max_tokens=max(1, int(settings.COOPERATIVE_CHAT_QUERY_MAX_TOKENS)),
+        timeout=max(1.0, float(settings.COOPERATIVE_CHAT_QUERY_TIMEOUT_S)),
+    )
+    visible, _expressions = clean_presentation_sentence(answer)
+    return visible
+
+
 # bootstrap.
 
 async def bootstrap(port: int = 17777, *,
@@ -374,6 +412,8 @@ async def bootstrap(port: int = 17777, *,
 
     auth_policy = LocalAuthPolicy.from_environment(os.environ)
     clear_inherited_auth_environment(os.environ)
+    remote_config = _remote_access_config(load_project_environment(Path(ROOT)))
+    clear_inherited_remote_environment(os.environ)
     if auth_policy.required:
         logger.info("local desktop authentication enabled")
     else:
@@ -2500,6 +2540,7 @@ async def bootstrap(port: int = 17777, *,
     vts_worker_stop = threading.Event()
     vts_workers: list[asyncio.Future] = []
     maintenance_binding = None
+    remote_access = None
     try:
         if memory_maintenance is not None:
             try:
@@ -2512,6 +2553,12 @@ async def bootstrap(port: int = 17777, *,
         vts_workers.append(loop.run_in_executor(None, _vts_action_mod.action_worker, vts_worker_stop))
         if vts_manager.connected and VTS_HEARTBEAT_ENABLED:
             vts_workers.append(loop.run_in_executor(None, _vts_action_mod.heartbeat_worker, vts_worker_stop))
+        if remote_config is not None:
+            remote_access = RemoteAccessServer.start(remote_config, RemoteServices(
+                chat=_answer_remote_chat,
+                transcribe=asr_h.transcribe_audio,
+                synthesize=_tts_pipeline.synthesize_audio if tts_runtime is not None else None,
+            ))
         backend_ready = True
         logger.info(f"backend server ready on ws://127.0.0.1:{port}/ws")
         await server_task  # wait for server to finish
@@ -2527,6 +2574,8 @@ async def bootstrap(port: int = 17777, *,
             teardown_succeeded = True
             vts_worker_stop.set()
             # Stop external requests before shared playback and Provider teardown.
+            if remote_access is not None:
+                await remote_access.close()
             await asyncio.to_thread(extension_runtime.close)
             try:
                 await chat_h.close()

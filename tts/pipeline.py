@@ -15,6 +15,7 @@
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -1314,6 +1315,33 @@ async def _synthesize_enhanced(
         task_semaphore=task_semaphore,
         emotion=emotion,
     )
+
+
+async def synthesize_audio(text: str) -> tuple[int, np.ndarray]:
+    """Synthesize one text and return it, without playback on this computer.
+
+    It takes the same engine permits as the sentence worker, so it waits for
+    speech already in synthesis instead of running beside it.
+    """
+    runtime = _tts_runtime
+    if runtime is None:
+        raise RuntimeError("TTS backend is not initialized")
+    processed_text, params = _prepare_synthesis_request(text)
+    params["ref_audio_path"] = _get_ref_audio(text)
+    params["prompt_text"] = _get_ref_text(text)
+
+    def produce() -> tuple[int, np.ndarray]:
+        sample_rate, chunks = 0, []
+        for sample_rate, chunk, _text in runtime.infer_stream(text=processed_text, **params):
+            if chunk is not None and len(chunk):
+                chunks.append(np.asarray(chunk))
+        if not chunks:
+            raise RuntimeError("TTS backend returned no audio")
+        return sample_rate, np.concatenate(chunks)
+
+    async with _exp_tts_semaphore or contextlib.nullcontext():
+        async with graph_tts_lock if _current_cuda_graph_enabled() else contextlib.nullcontext():
+            return await asyncio.get_running_loop().run_in_executor(_tts_executor, produce)
 
 
 _SYNTHESIS_BACKENDS = SynthesisBackends(

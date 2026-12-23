@@ -36,6 +36,7 @@ class AsrHandler(RequestHandler):
         self._on_ready_to_listen: Callable[[dict[str, Any]], Any] | None = None
         self._tts_playing_fn: Callable[[], bool] | None = None
         self._wake_resumable_fn: Callable[[], bool] | None = None
+        self._transcriptions = 0
         self._active = False
         self._one_shot = False
         self._source = ""
@@ -117,6 +118,20 @@ class AsrHandler(RequestHandler):
         if method == Method.ASR_STOP:
             return await self._stop(params)
         return None
+
+    async def transcribe_audio(self, audio) -> str | None:
+        """Transcribe supplied PCM without touching the listener or its routing."""
+        self._transcriptions += 1
+        try:
+            manager = await self._ensure_asr_manager()
+            if manager is None:
+                raise RuntimeError("ASR manager unavailable")
+            self._prepare_asr_backend()
+            return await asyncio.to_thread(manager.transcribe_audio, audio)
+        finally:
+            self._transcriptions -= 1
+            if not self._active and not self._transcriptions:
+                self.schedule_unload()
 
     async def _start(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.start_listening(params)
@@ -388,7 +403,7 @@ class AsrHandler(RequestHandler):
     async def _unload_after(self, delay: float) -> None:
         try:
             await asyncio.sleep(delay)
-            if self._active:
+            if self._active or self._transcriptions:
                 return
             release = getattr(self._asr_manager, "release_vram", None)
             if callable(release) and await asyncio.to_thread(release):
@@ -396,7 +411,7 @@ class AsrHandler(RequestHandler):
                 if ASR_RAM_UNLOAD_SECONDS <= 0:
                     return
                 await asyncio.sleep(ASR_RAM_UNLOAD_SECONDS)
-                if self._active:
+                if self._active or self._transcriptions:
                     return
             await self.unload()
         except asyncio.CancelledError:

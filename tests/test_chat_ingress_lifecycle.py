@@ -506,6 +506,9 @@ def test_actual_app_finally_drains_chat_before_provider_and_continues_after_fenc
             def detach_projection(projector):
                 assert projector is None and order[-1] == "memory"
                 order.append("memory_projection")
+            async def remote_close():
+                assert not order  # remote requests stop before Chat and Providers do
+            remote_access = SimpleNamespace(close=AsyncMock(side_effect=remote_close))
             memory_service = SimpleNamespace(close=AsyncMock(side_effect=memory_close), _maintenance=None)
             session_manager = SimpleNamespace(configure_model_history_projection=Mock(side_effect=detach_projection))
             path = Path(__file__).resolve().parents[1] / "server/app.py"
@@ -545,7 +548,7 @@ def test_actual_app_finally_drains_chat_before_provider_and_continues_after_fenc
                         list_writer_leases=Mock(return_value=[]))),
                 work_observer=SimpleNamespace(close=observer_closed), work_preview=SimpleNamespace(close_all=preview_closed),
                 memory_service=memory_service, _work_session_manager=session_manager,
-                maintenance_binding=None, memory_maintenance=None,
+                maintenance_binding=None, memory_maintenance=None, remote_access=remote_access,
                 _stop_gui_render_runtime=Mock(), wake_service=None, asr_manager=None,
                 _BACKEND_CLEANUP=SimpleNamespace(record_runtime_cleanup=cleanup_record))
             exec(compile(module, str(path), "exec"), namespace)
@@ -562,6 +565,7 @@ def test_actual_app_finally_drains_chat_before_provider_and_continues_after_fenc
             else:
                 await caller
             runner.assert_not_called()
+            remote_access.close.assert_awaited_once_with()
             assert order == ["cooperative_begin", "provider", "cooperative_finish",
                 "cooperative_ledger", "inputs", "memory", "memory_projection", "ledger"]
             memory_service.close.assert_awaited_once_with()
