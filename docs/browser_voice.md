@@ -44,4 +44,6 @@ then `chat.send`. `render/web/browser_audio.mjs` is the reusable client.
 - Recording needs a secure context: loopback, or HTTPS elsewhere.
 - Firefox does not resample a microphone into a 16 kHz `AudioContext`; use a
   Chromium-based browser.
+- Local models need a GPU for conversation. With Qwen3-ASR 0.6B and GPT-SoVITS v3
+  on a 4-core CPU, about 15 s passed between the end of speech and the first sound.
 - Not tested in a Tesla. Microphone access and `AudioWorklet` there are unverified.
