@@ -113,10 +113,12 @@ jobs:
           uv run --locked --no-sync python tools/architecture/generate_readme_overview.py --check
 
       - name: Audit Python dependencies
-        # Accepted until the already-green suite is qualified on pytest 9.
+        # PYSEC-2026-1845: accepted until the already-green suite is qualified on pytest 9.
+        # CVE-2026-137940: Pillow ImageMath, unused here; remove once a fixed Pillow is released.
         run: >-
           uv run --locked --no-sync python -m pip_audit --local --progress-spinner off
           --ignore-vuln PYSEC-2026-1845
+          --ignore-vuln CVE-2026-137940
 
       - name: Build Electron model-less smoke target
         working-directory: electron

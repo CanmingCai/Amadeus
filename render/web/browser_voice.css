@@ -1,0 +1,13 @@
+:root { color-scheme: dark; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+body { margin: 0; background: #0b1416; color: #dcebe7; }
+main { box-sizing: border-box; height: 100dvh; max-width: 60rem; margin: auto; padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
+h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
+#status { margin: 0; color: #8fb8ae; }
+#log { flex: 1; overflow-y: auto; font-size: 1.25rem; line-height: 1.6; }
+#log p { margin: 0 0 .75rem; white-space: pre-wrap; }
+#log .user { color: #f0c987; }
+.actions { display: flex; gap: 1rem; }
+button { min-height: 5rem; flex: 1; border: 1px solid #28574f; border-radius: 1rem; background: #12302f; color: inherit; font: inherit; font-size: 1.5rem; }
+#talk { flex: 3; }
+button:disabled { opacity: .4; }
+button:focus-visible { outline: 3px solid #70bfae; }

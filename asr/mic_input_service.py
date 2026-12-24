@@ -1,8 +1,9 @@
 """Shared microphone input service for wake, barge-in, and ASR.
 
-The service owns a single PyAudio input stream, applies realtime AEC once, and
-keeps a short processed-audio ring buffer. Consumers create cursors over that
-stream instead of opening their own microphone streams.
+The service owns a single input stream, applies realtime AEC once to the local
+microphone, and keeps a short processed-audio ring buffer. Consumers create
+cursors over that stream instead of opening their own microphone streams. The
+stream is the local PyAudio device unless ``use_capture`` selects another one.
 """
 
 from __future__ import annotations
@@ -99,6 +100,11 @@ class MicInputService:
         self._pa: pyaudio.PyAudio | None = None
         self._stream = None
         self._ready_event = threading.Event()
+        # Replaces the local microphone while set (see use_capture).
+        self._capture = None
+        # Set by any consumer; a released capture reopens the local microphone
+        # only once somebody is actually listening again.
+        self._demand = threading.Event()
         self._seq = 0
         self._mic_index: int | None = self._configured_mic_index()
         self._device: MicDeviceDescriptor | None = None
@@ -120,6 +126,7 @@ class MicInputService:
         return self._device
 
     def start(self, preferred_index: int | None = None, *, wait_timeout: float | None = None) -> None:
+        self._demand.set()
         timeout = _startup_timeout_seconds() if wait_timeout is None else max(0.0, wait_timeout)
         if self.running:
             if self._stream is None:
@@ -176,6 +183,20 @@ class MicInputService:
     def close(self) -> None:
         self.stop()
 
+    def use_capture(self, stream) -> None:
+        """Record from ``stream`` instead of the local microphone; None restores it.
+
+        ``stream`` follows PyAudio's blocking ``read`` contract for 16 kHz mono
+        PCM16, except that it returns ``b""`` when no audio arrived in time.
+        Its owner has already cancelled echo, so host AEC is not applied. Open
+        cursors stay valid, but an utterance never spans two microphones.
+        """
+        with self._condition:
+            self._demand.clear()
+            self._capture = stream
+            self._handoff_seq = None
+            self._condition.notify_all()
+
     def cursor(self, *, include_recent_ms: float = 0.0) -> MicFrameCursor:
         self.start()
         with self._condition:
@@ -187,6 +208,7 @@ class MicInputService:
             return MicFrameCursor(self, start_seq)
 
     def read_frame(self, seq: int, *, timeout: float = 0.25) -> MicFrame | None:
+        self._demand.set()
         deadline = time.monotonic() + max(0.0, timeout)
         with self._condition:
             while not self._stop_event.is_set():
@@ -242,6 +264,7 @@ class MicInputService:
         on_probable_end_cancelled: Callable[[], None] | None = None,
     ) -> np.ndarray | None:
         self.start()
+        capture = self._capture
         if vad_model is not None:
             import torch
 
@@ -371,6 +394,9 @@ class MicInputService:
 
         try:
             while not self._stop_event.is_set():
+                if self._capture is not capture:
+                    logger.info("[MicInput] ASR capture ended: the microphone changed")
+                    return None
                 now = time.monotonic()
                 if not speech_started and now >= speech_start_deadline:
                     break
@@ -501,6 +527,31 @@ class MicInputService:
         return configured_device_index()
 
     def _run(self) -> None:
+        try:
+            while not self._stop_event.is_set():
+                capture = self._capture
+                if capture is None:
+                    self._record_local()
+                else:
+                    self._record(capture, capture)
+                    # Do not reopen the local microphone on the remote owner's
+                    # behalf: wait until a consumer asks for audio again.
+                    while (
+                        self._capture is None
+                        and not self._stop_event.is_set()
+                        and not self._demand.wait(timeout=0.1)
+                    ):
+                        pass
+        except Exception as exc:
+            self._last_error = str(exc)
+            logger.exception("[MicInput] service failed")
+        finally:
+            self._stream = None
+            self._ready_event.set()
+            with self._condition:
+                self._condition.notify_all()
+
+    def _record_local(self) -> None:
         import pyaudio
 
         # Lazy: same reason as above — importable without the voice tier.
@@ -530,34 +581,12 @@ class MicInputService:
                 ),
             )
             self._pa = pa
-            self._stream = stream
             logger.info(
                 "[MicInput] listening mic_index=%s device_class=%s",
                 self._mic_index,
                 self._device.device_class,
             )
-            self._ready_event.set()
-            with self._condition:
-                self._condition.notify_all()
-            while not self._stop_event.is_set():
-                raw = stream.read(self.chunk_samples, exception_on_overflow=False)
-                raw_chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-                chunk = raw_chunk
-                aec = get_realtime_aec_processor()
-                if aec.enabled:
-                    chunk = aec.process_mic(chunk, self.sample_rate)
-                rms = float(np.sqrt(np.mean(np.square(chunk))) if chunk.size else 0.0)
-                with self._condition:
-                    frame = MicFrame(self._seq, time.monotonic(), chunk, rms, raw_chunk)
-                    self._frames.append(frame)
-                    self._seq += 1
-                    self._condition.notify_all()
-        except Exception as exc:
-            self._last_error = str(exc)
-            logger.exception("[MicInput] service failed")
-            self._ready_event.set()
-            with self._condition:
-                self._condition.notify_all()
+            self._record(stream, None)
         finally:
             try:
                 if stream is not None:
@@ -570,9 +599,35 @@ class MicInputService:
                     terminate_pyaudio(pa)
             except Exception:
                 pass
-            self._stream = None
             self._pa = None
-            self._ready_event.set()
+
+    def _record(self, stream, capture) -> None:
+        """Publish frames from ``stream`` while ``capture`` stays selected."""
+        self._stream = stream
+        self._ready_event.set()
+        with self._condition:
+            self._condition.notify_all()
+        try:
+            while not self._stop_event.is_set() and self._capture is capture:
+                raw = stream.read(self.chunk_samples, exception_on_overflow=False)
+                if not raw:
+                    continue
+                raw_chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                chunk = raw_chunk
+                aec = get_realtime_aec_processor()
+                if capture is None and aec.enabled:
+                    chunk = aec.process_mic(chunk, self.sample_rate)
+                rms = float(np.sqrt(np.mean(np.square(chunk))) if chunk.size else 0.0)
+                with self._condition:
+                    frame = MicFrame(self._seq, time.monotonic(), chunk, rms, raw_chunk)
+                    self._frames.append(frame)
+                    self._seq += 1
+                    self._condition.notify_all()
+        finally:
+            # A caller of start() waits for the next stream, not this one.
+            if not self._stop_event.is_set():
+                self._ready_event.clear()
+            self._stream = None
 
 
 _INSTANCE: MicInputService | None = None

@@ -638,6 +638,7 @@ async def bootstrap(port: int = 17777, *,
     handler_bundle.register(_mgr)
 
     # create FastAPI app.
+    from server.browser_audio import browser_audio
     from fastapi import FastAPI, HTTPException, Request, WebSocket
     from fastapi.responses import FileResponse, JSONResponse
     from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -689,6 +690,18 @@ async def bootstrap(port: int = 17777, *,
             backend_port=port,
             ready=lambda: backend_ready,
             auth_policy=LocalAuthPolicy.disabled(),
+        )
+
+    @app.websocket("/audio/ws")
+    async def browser_audio_endpoint(ws: WebSocket):
+        # Microphone and speaker for a local browser page. It has the main
+        # socket's origin, credential and readiness boundary.
+        await _handle_websocket_connection(
+            ws,
+            browser_audio,
+            backend_port=port,
+            ready=lambda: backend_ready,
+            auth_policy=auth_policy,
         )
 
     @app.get("/health")
@@ -1099,7 +1112,9 @@ async def bootstrap(port: int = 17777, *,
     )
 
     def _start_barge_in_detector() -> None:
-        if not _barge_in_enabled():
+        # The detector tells echo from speech with the local speaker's timing,
+        # which says nothing about a browser's. There, the page interrupts.
+        if not _barge_in_enabled() or browser_audio.attached:
             return
         if barge_in_detector.running:
             return
@@ -2359,6 +2374,19 @@ async def bootstrap(port: int = 17777, *,
         # _handle_asr_listening_stopped restores wake standby under the same flag.
         wake_resumable_fn=lambda: bool(WAKE_ENABLED),
         wake_service_factory=_get_or_create_wake_service,
+    )
+
+    async def _handle_browser_audio_detached() -> None:
+        await asr_h.handle(Method.ASR_STOP, {"source": "browser"})
+        if chat_h.is_busy() or _tts_is_observer_output_busy():
+            await get_interrupt_flow().interrupt(source="browser_audio_detached")
+
+    from asr.mic_input_service import get_mic_input_service
+
+    browser_audio.configure(
+        microphone=get_mic_input_service(),
+        player=player,
+        on_detached=_handle_browser_audio_detached,
     )
     vts_h.configure(vts_manager=vts_manager)
     expr_h.configure(expression_controller=_expr_ctrl)
