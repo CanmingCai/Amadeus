@@ -89,6 +89,8 @@ class StreamPlayer:
         self.is_playing = False
         self.pyaudio_instance = None
         self.stream = None
+        # Opens a replacement for the local device (see use_output).
+        self._open_output: Callable[[int], object] | None = None
         self._stream_lock = threading.RLock()
         self._audio_write_queue: queue.Queue = queue.Queue()
         self._audio_writer_thread: threading.Thread | None = None
@@ -245,9 +247,18 @@ class StreamPlayer:
         self.mouth_sink.publish_mouth_value(mouth_value)
         return mouth_value
 
-    def initialize(self, sample_rate: int) -> None:
-        import pyaudio
+    def use_output(self, open_output: Callable[[int], object] | None) -> None:
+        """Play through ``open_output(sample_rate)`` instead of the local device.
 
+        The returned stream follows PyAudio's blocking output contract: mono
+        float32 ``write``, ``stop_stream`` discarding unplayed audio, ``close``.
+        None restores the local device. Audio in progress stops either way.
+        """
+        with self._stream_lock:
+            self._open_output = open_output
+            self.stop()
+
+    def initialize(self, sample_rate: int) -> None:
         # Keep output-owner replacement and stream publication under one lock.
         with self._stream_lock:
             current_rate = getattr(self, "_current_rate", None)
@@ -256,6 +267,14 @@ class StreamPlayer:
 
             if self.stream is not None:
                 self.stop()
+
+            if self._open_output is not None:
+                self.stream = self._open_output(sample_rate)
+                self._current_rate = sample_rate
+                self.is_playing = True
+                return
+
+            import pyaudio
 
             for attempt in range(2):
                 if self.pyaudio_instance is None:

@@ -59,3 +59,23 @@ test('on a 16:9 screen the art fills it exactly, as before', () => {
   s._placeBackdrop(sprite);
   assert.deepEqual([sprite.x, sprite.y, sprite.width, sprite.height], [0, 0, 1672 * 2, 941 * 2]);
 });
+
+for (const [width, height] of [[1720, 1200], [1060, 820], [1160, 640], [600, 1000]]) {
+  test(`${width}x${height}: a focused rectangle is fully visible and the art still covers the screen`, () => {
+    const s = scene(width, height);
+    const plain = s._imageTransform();
+    const rect = [500, 125, 690, 565];
+    s._focusRect = rect;
+    const t = s._imageTransform();
+    assert.ok(t.scale >= plain.scale);
+    assert.ok(t.x <= 1e-9 && t.y <= 1e-9);
+    assert.ok(t.x + t.width >= width - 1e-9 && t.y + t.height >= height - 1e-9);
+    if (t.scale > plain.scale) {
+      const left = rect[0] * t.scale + t.x, top = rect[1] * t.scale + t.y;
+      assert.ok(left >= -1e-9 && top >= -1e-9);
+      assert.ok(left + rect[2] * t.scale <= width + 1e-9 && top + rect[3] * t.scale <= height + 1e-9);
+    }
+    s._focusRect = null;
+    assert.deepEqual(s._imageTransform(), plain);
+  });
+}
