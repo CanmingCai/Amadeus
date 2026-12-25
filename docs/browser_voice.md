@@ -53,3 +53,6 @@ then `chat.send`. `render/web/browser_audio.mjs` is the reusable client.
   on a 4-core CPU, about 15 s passed between the end of speech and the first sound.
 - This page has not run in a Tesla. A separate check page did, on Chromium 155: the
   microphone worked, but its recording peaked at 9% of full scale and playback was quiet.
+  Raising playback close to full scale fixed that, with the microphone closed first.
+  This page keeps the microphone open while it plays; whether the car then lowers
+  its speakers is unknown.
