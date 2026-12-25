@@ -214,8 +214,15 @@ def test_quiet_microphone_is_not_cut_off_within_a_sentence(page, monkeypatch):
     pcm = (np.concatenate([sentence, np.zeros(512)]) * 32767).astype("<i2").tobytes()
     with page.connect() as ws:
         ws.receive_json()
-        page.microphone.start()
-        ws.send_bytes(pcm)
+        open_cursor = page.microphone.cursor
+
+        def cursor():
+            opened = open_cursor()
+            # Speak only once the capture listens; it does not look back.
+            ws.send_bytes(pcm)
+            return opened
+
+        monkeypatch.setattr(page.microphone, "cursor", cursor)
         audio = page.microphone.capture_utterance(
             vad_model=object(), threshold=0.5, timeout_s=5, min_silence_ms=350, speech_pad_ms=0,
             min_speech_ms=10, max_speech_sec=30, preroll_ms=100,
