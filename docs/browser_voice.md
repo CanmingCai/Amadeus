@@ -27,6 +27,11 @@ credential and readiness checks as `/ws`. It does not add remote access; see
 - When the page disconnects, its reply stops and local audio returns. The local
   microphone reopens only when a local feature next listens.
 - Microphone audio leaves the page only while an utterance is being recorded.
+- Speech plays at twice its synthesized level through a limiter, because
+  a car browser played test sounds quietly. The 语音音量 slider covers 50% to 400% and is remembered per browser;
+  in `browser_audio.mjs` it is the `volume` option and property.
+- A quiet microphone keeps its level. While VAD is available, silence is judged
+  relative to the loudest part of the utterance, so soft syllables do not end it.
 - Echo cancellation is the browser's. Speaking over a reply does not interrupt it
   here: the barge-in detector depends on the local speaker's timing.
 
@@ -46,4 +51,5 @@ then `chat.send`. `render/web/browser_audio.mjs` is the reusable client.
   Chromium-based browser.
 - Local models need a GPU for conversation. With Qwen3-ASR 0.6B and GPT-SoVITS v3
   on a 4-core CPU, about 15 s passed between the end of speech and the first sound.
-- Not tested in a Tesla. Microphone access and `AudioWorklet` there are unverified.
+- This page has not run in a Tesla. A separate check page did, on Chromium 155: the
+  microphone worked, but its recording peaked at 9% of full scale and playback was quiet.

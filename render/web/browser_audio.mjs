@@ -5,11 +5,19 @@
 // and `open()` must run inside a user gesture, or playback may stay muted.
 
 const PLAYBACK_BUFFER_SECONDS = 0.15
+// Speech peaks near 60% of full scale. The limiter lets it play louder than its
+// peaks allow. The browser adds 1.71 dB of its own make-up gain for these
+// settings (Web Audio specification); #applyVolume removes it again.
+const LIMITER = { threshold: -3, knee: 0, ratio: 20, attack: 0.003, release: 0.1 }
+const LIMITER_MAKEUP = 1.218
 
 export class BrowserAudio {
-  /** @param {{url: string, onClose?: (reason: string) => void}} options */
-  constructor({ url, onClose = () => {} }) {
+  #volume
+
+  /** @param {{url: string, volume?: number, onClose?: (reason: string) => void}} options */
+  constructor({ url, volume = 2, onClose = () => {} }) {
     this.url = url
+    this.#volume = volume
     this.onClose = onClose
     this.capturing = false
     this.sources = new Set()
@@ -46,6 +54,14 @@ export class BrowserAudio {
     return this.playbackContext ? Math.max(0, this.playhead - this.playbackContext.currentTime) : 0
   }
 
+  /** Loudness factor for speech; 1 plays it as synthesized. Applies immediately. */
+  get volume() { return this.#volume }
+
+  set volume(value) {
+    this.#volume = value
+    this.#applyVolume()
+  }
+
   /** Discard speech that has not been played yet. */
   flush() {
     for (const source of this.sources) source.stop()
@@ -60,7 +76,11 @@ export class BrowserAudio {
     this.stream?.getTracks().forEach(track => track.stop())
     this.captureContext?.close()
     this.playbackContext?.close()
-    this.captureContext = this.playbackContext = undefined
+    this.captureContext = this.playbackContext = this.output = undefined
+  }
+
+  #applyVolume() {
+    if (this.output) this.output.gain.value = this.#volume / LIMITER_MAKEUP
   }
 
   #connect() {
@@ -96,7 +116,10 @@ export class BrowserAudio {
     // resampling each buffer on its own would click at every boundary.
     this.flush()
     this.playbackContext?.close()
-    this.playbackContext = new AudioContext({ sampleRate })
+    const context = this.playbackContext = new AudioContext({ sampleRate })
+    this.output = context.createGain()
+    this.#applyVolume()
+    this.output.connect(new DynamicsCompressorNode(context, LIMITER)).connect(context.destination)
   }
 
   #play(pcm) {
@@ -106,7 +129,7 @@ export class BrowserAudio {
     for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32767
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(context.destination)
+    source.connect(this.output)
     source.onended = () => this.sources.delete(source)
     if (this.playhead <= context.currentTime) {
       this.playhead = context.currentTime + PLAYBACK_BUFFER_SECONDS
