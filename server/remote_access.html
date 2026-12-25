@@ -139,7 +139,8 @@ async function startTalking() {
   })
     .catch(() => { throw new Error('没有拿到麦克风权限。') })
   const source = context.createMediaStreamSource(stream)
-  // Deprecated, but the car browser version is unknown and every engine has it.
+  // Deprecated, but an audio worklet would need a second public file here.
+  // The car browser (Chromium 155) and desktop Chromium both still run it.
   const tap = context.createScriptProcessor(4096, 1, 1)
   const chunks = []
   tap.onaudioprocess = event => { chunks.push(event.inputBuffer.getChannelData(0).slice()) }
