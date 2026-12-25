@@ -51,6 +51,9 @@ then `chat.send`. `render/web/browser_audio.mjs` is the reusable client.
   Chromium-based browser.
 - Local models need a GPU for conversation. With Qwen3-ASR 0.6B and GPT-SoVITS v3
   on a 4-core CPU, about 15 s passed between the end of speech and the first sound.
+- Without VAD, fixed thresholds start and end an utterance, and a very quiet
+  microphone may never start one. Lower `ASR_ENERGY_START_RMS` (default 0.02) and
+  `ASR_ENERGY_END_RMS` (default 0.008) together in that case.
 - This page has not run in a Tesla. A separate check page did, on Chromium 155: the
   microphone worked, but its recording peaked at 9% of full scale and playback was quiet.
   Raising playback close to full scale fixed that, with the microphone closed first.
