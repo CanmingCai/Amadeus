@@ -55,14 +55,26 @@ const MESSAGES = {
   busy: '上一条还在回复中。', chat_failed: '电脑上的模型没有回复。', transcribe_failed: '语音识别失败。',
   speech_failed: '语音合成失败。', too_large: '内容太长。',
 }
-let audio, recorder, playing, speech = false
+// Synthesized speech is quiet in a car. Play it at 200% through a limiter, the
+// same loudness as render/web/browser_audio.mjs; 1.218 undoes the make-up gain
+// that the browser adds for these limiter settings.
+const SPEECH_GAIN = 2 / 1.218
+const LIMITER = { threshold: -3, knee: 0, ratio: 20, attack: 0.003, release: 0.1 }
+let recording, playback, speaker, recorder, playing, speech = false
 
 const state = text => { $('state').textContent = text || '' }
 function show(signedIn) { $('login').hidden = signedIn; $('chat').hidden = !signedIn }
-function audioContext() {
-  audio ||= new AudioContext({ sampleRate: 16000 })
-  audio.resume()
-  return audio
+// Runs inside a tap, so that the browser allows sound later. Recording needs
+// 16 kHz; playback keeps the device rate, or speech would lose its upper half.
+function unlockAudio() {
+  if (!playback) {
+    recording = new AudioContext({ sampleRate: 16000 })
+    playback = new AudioContext()
+    speaker = new GainNode(playback, { gain: SPEECH_GAIN })
+    speaker.connect(new DynamicsCompressorNode(playback, LIMITER)).connect(playback.destination)
+  }
+  recording.resume()
+  playback.resume()
 }
 async function call(path, body, type = 'application/json') {
   const response = await fetch(path, body === undefined ? {} : {
@@ -92,9 +104,10 @@ async function send(text) {
     state('')
     if (speech) {
       const sound = await (await call('/api/speech', { reply_id: reply.reply_id })).arrayBuffer()
-      playing = audioContext().createBufferSource()
-      playing.buffer = await audio.decodeAudioData(sound)
-      playing.connect(audio.destination)
+      const buffer = await playback.decodeAudioData(sound)
+      playing = playback.createBufferSource()
+      playing.buffer = buffer
+      playing.connect(speaker)
       playing.start()
     }
   } catch (error) { state(error.message) }
@@ -119,8 +132,11 @@ function wav(chunks) {
 async function startTalking() {
   if (!navigator.mediaDevices) throw new Error('这个浏览器不允许网页使用麦克风。')
   playing?.stop()
-  const context = audioContext()
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } })
+  unlockAudio()
+  const context = recording
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  })
     .catch(() => { throw new Error('没有拿到麦克风权限。') })
   const source = context.createMediaStreamSource(stream)
   // Deprecated, but the car browser version is unknown and every engine has it.
@@ -160,7 +176,7 @@ $('chat-form').addEventListener('submit', event => {
   event.preventDefault()
   const text = $('text').value.trim()
   if (!text || $('send').disabled) return
-  audioContext()
+  unlockAudio()
   $('text').value = ''
   send(text)
 })
