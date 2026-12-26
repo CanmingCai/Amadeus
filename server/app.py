@@ -367,30 +367,6 @@ def _remote_access_config(environment) -> RemoteAccessConfig | None:
         return None
 
 
-async def _answer_remote_chat(messages: list[dict[str, str]]) -> str:
-    """Ask the selected Chat model for words only.
-
-    This does not enter Main Chat: no Session, memory, Work, Provider or AUIP
-    owner sees the message, and control tags in the answer are dropped as text.
-    """
-
-    from llm import client as llm_client
-    from llm.prompts import finalize_system_prompt_language, get_system_prompt
-    from llm.stream_parser import clean_presentation_sentence
-
-    system = finalize_system_prompt_language(get_system_prompt("base"))
-    answer = await asyncio.to_thread(
-        llm_client.remote_llm_messages_query,
-        [{"role": "system", "content": system}, *messages],
-        json_output=False,
-        temperature=settings.COOPERATIVE_CHAT_TEMPERATURE,
-        max_tokens=max(1, int(settings.COOPERATIVE_CHAT_QUERY_MAX_TOKENS)),
-        timeout=max(1.0, float(settings.COOPERATIVE_CHAT_QUERY_TIMEOUT_S)),
-    )
-    visible, _expressions = clean_presentation_sentence(answer)
-    return visible
-
-
 # bootstrap.
 
 async def bootstrap(port: int = 17777, *,
@@ -2589,10 +2565,22 @@ async def bootstrap(port: int = 17777, *,
         if vts_manager.connected and VTS_HEARTBEAT_ENABLED:
             vts_workers.append(loop.run_in_executor(None, _vts_action_mod.heartbeat_worker, vts_worker_stop))
         if remote_config is not None:
+            from asr.stream_listener import StreamListener
+            from render.car_scene import build_car_scene
+            from server import remote_role
+            from server.remote_live import LiveServices
+
             remote_access = RemoteAccessServer.start(remote_config, RemoteServices(
-                chat=_answer_remote_chat,
+                chat=remote_role.answer,
                 transcribe=asr_h.transcribe_audio,
                 synthesize=_tts_pipeline.synthesize_audio if tts_runtime is not None else None,
+                car_scene=build_car_scene,
+                live=LiveServices(
+                    prepare=asr_h.prepare_transcription,
+                    open_listener=StreamListener,
+                    reply=remote_role.reply,
+                    subtitle=remote_role.subtitle,
+                ),
             ))
         backend_ready = True
         logger.info(f"backend server ready on ws://127.0.0.1:{port}/ws")

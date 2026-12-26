@@ -15,11 +15,14 @@
   </main>
 
   <nav id="dock" aria-label="画面控制">
+    <button type="button" id="talk" hidden><b>对话</b><span>开始</span></button>
+    <button type="button" id="volume" hidden><b>音量</b><span>200%</span></button>
     <button type="button" id="view" disabled aria-pressed="true"><b>镜头</b><span>近景</span></button>
     <button type="button" id="expression" disabled><b>表情</b><span>待机</span></button>
     <button type="button" id="motion" disabled aria-pressed="true"><b>动作</b><span>开</span></button>
     <button type="button" id="captions" disabled aria-pressed="true"><b>字幕</b><span>开</span></button>
     <button type="button" id="fullscreen" hidden><b>全屏</b><span>进入</span></button>
+    <button type="button" id="leave" hidden><b>返回</b><span>文字聊天</span></button>
     <p id="status">
       <span id="link">仅画面</span>
       <span id="source"></span>

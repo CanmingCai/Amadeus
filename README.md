@@ -1009,7 +1009,8 @@ advanced diagnostics, experimental thresholds, and test-only flags remain in
 [local instance authentication](docs/local_instance_authentication.md).
 
 The experimental, default-off [remote chat and voice entry](docs/remote_access.md)
-(Chinese) lets a signed-in browser elsewhere talk to this computer over HTTPS.
+(Chinese) lets a signed-in browser elsewhere, such as a car's, show the character and talk
+to this computer over HTTPS.
 
 ## Current release boundaries
 

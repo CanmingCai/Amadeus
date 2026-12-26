@@ -22,6 +22,8 @@
   input, button { min-height: 64px; padding: 0 20px; border-radius: 12px; border: 1px solid #4b5559;
                   background: #1a1f21; color: inherit; font: inherit; }
   button { background: #2f383c; }
+  #car { padding: 18px; border-radius: 12px; background: #a03a22; color: inherit;
+         text-align: center; text-decoration: none; }
   button:disabled { opacity: .5; }
   button.on { background: #a03a22; }
   :focus-visible { outline: 3px solid #e59a6f; outline-offset: 2px; }
@@ -38,6 +40,7 @@
   </form>
 </main>
 <main id="chat" hidden>
+  <a id="car" href="/render/web/car.html">和红莉栖面对面说话</a>
   <div id="log" aria-live="polite"></div>
   <form id="chat-form">
     <button id="talk" type="button">说话</button>

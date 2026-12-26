@@ -1,12 +1,14 @@
-"""Default-off remote entry: login, then chat and voice, and nothing else.
+"""Default-off remote entry: login, then the character, chat and voice only.
 
 This is a second HTTP application on its own loopback port. An HTTPS reverse
 proxy on the same computer publishes it; the desktop application on its own
 port keeps its loopback Host, Origin and token checks and is never published.
 
 The boundary is structural. This application has no route to the desktop
-WebSocket, files, settings, Work or Providers, and its chat calls the selected
-model with text only. A remote message therefore cannot start a task, whatever
+WebSocket, settings, Work or Providers; the only files it serves are the car
+page and the pictures that page shows. Its chat calls the selected model with
+text only, and live voice has its own listener, apart from the wake word and
+Main Chat. A remote message therefore cannot start a task, whatever
 the model answers. See docs/remote_access.md.
 """
 
@@ -19,6 +21,7 @@ import hmac
 import io
 import json
 import logging
+import mimetypes
 import re
 import secrets
 import socket
@@ -28,14 +31,20 @@ from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.requests import HTTPConnection
 
+from config.asset_paths import (
+    ASSET_ROOT, IMAGE_ROOT, PROJECT_ROOT, SCENARIO_RUNTIME_ROOT, SPRITEFORGE_RUNTIME_ROOT,
+)
 from config.environment import EnvironmentReader
+from server.remote_live import MAX_MESSAGE_BYTES, LiveServices, LiveVoice, pcm16
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +82,19 @@ _CODE_LENGTH = 16
 _HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _PUBLIC_ROUTES = {("GET", "/"), ("POST", "/api/login")}
 _PAGE = Path(__file__).with_name("remote_access.html")
+
+CAR_PAGE = "/render/web/car.html"
+LIVE_ROUTE = "/api/live"
+_PAGE_ROOT = PROJECT_ROOT / "render" / "web"
+# The wallpaper images and the installed scene and character packs.
+_ASSET_ROOTS = (IMAGE_ROOT, SCENARIO_RUNTIME_ROOT, SPRITEFORGE_RUNTIME_ROOT)
+# The renderer compiles its shader uniform code at run time ('unsafe-eval') and
+# decodes textures in workers that it creates from blobs.
+_CAR_PAGE_POLICY = (
+    "default-src 'none'; script-src 'self' 'unsafe-eval' blob:; worker-src 'self' blob:; "
+    "connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 class RemoteAccessConfigurationError(ValueError):
@@ -133,6 +155,8 @@ class RemoteServices:
     transcribe: Callable[[np.ndarray], Awaitable[str | None]]
     # None when speech synthesis is disabled on this computer.
     synthesize: Callable[[str], Awaitable[tuple[int, np.ndarray]]] | None
+    car_scene: Callable[[], dict[str, Any]]
+    live: LiveServices
 
 
 @dataclass(eq=False)
@@ -141,6 +165,10 @@ class _Session:
     history: list[dict[str, str]] = field(default_factory=list)
     replies: OrderedDict[str, str] = field(default_factory=OrderedDict)
     chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def remember(self, text: str, reply: str) -> None:
+        self.history = [*self.history, {"role": "user", "content": text},
+                        {"role": "assistant", "content": reply}][-MAX_HISTORY_MESSAGES:]
 
 
 class _RateLimiter:
@@ -211,16 +239,32 @@ def decode_wav(body: bytes) -> np.ndarray:
 
 
 def encode_wav(sample_rate: int, audio: np.ndarray) -> bytes:
-    samples = np.asarray(audio).reshape(-1)
-    if samples.dtype != np.int16:
-        samples = (np.clip(samples.astype(np.float32), -1.0, 1.0) * 32767).astype(np.int16)
     output = io.BytesIO()
     with wave.open(output, "wb") as target:
         target.setnchannels(1)
         target.setsampwidth(2)
         target.setframerate(int(sample_rate))
-        target.writeframes(samples.astype("<i2").tobytes())
+        target.writeframes(pcm16(audio))
     return output.getvalue()
+
+
+def _private_file(request: Request, base: Path, rel_path: str,
+                  roots: tuple[Path, ...]) -> Response:
+    """Serve one file below ``roots``, for this browser's cache only."""
+    target = (base / rel_path).resolve()
+    if not any(target.is_relative_to(root.resolve()) for root in roots) \
+            or not target.is_file():
+        raise _Rejected(404, "not_found")
+    # "private" keeps a proxy or CDN from storing what is behind the login.
+    # Addresses with a version never change; the rest are checked every time.
+    cache = "private, max-age=31536000, immutable" if request.query_params.get("v") \
+        else "private, no-cache"
+    response = FileResponse(target, media_type=mimetypes.guess_type(target.name)[0],
+                            stat_result=target.stat(), headers={"Cache-Control": cache})
+    if request.headers.get("if-none-match") == response.headers["etag"]:
+        return Response(status_code=304, headers={
+            "Cache-Control": cache, "ETag": response.headers["etag"]})
+    return response
 
 
 def create_remote_app(
@@ -232,13 +276,21 @@ def create_remote_app(
     app = FastAPI(title="amadeus-remote", docs_url=None, redoc_url=None, openapi_url=None)
     sessions: OrderedDict[str, _Session] = OrderedDict()
     limiter = _RateLimiter(clock)
+    # One owner, one conversation: the newest page replaces the previous one.
+    live_page: tuple[_Session, LiveVoice] | None = None
 
     def require_allowance(name: str) -> None:
         wait = limiter.retry_after(name)
         if wait:
             raise _Rejected(429, "rate_limited", retry_after=wait)
 
-    def current_session(request: Request) -> _Session | None:
+    async def end_live(session: _Session | None = None, *, code: int, reason: str) -> None:
+        nonlocal live_page
+        if live_page is not None and session in (None, live_page[0]):
+            (_owner, voice), live_page = live_page, None
+            await voice.close(code, reason)
+
+    def current_session(request: HTTPConnection) -> _Session | None:
         token = request.cookies.get(SESSION_COOKIE, "")
         session = sessions.get(token)
         if session is not None and session.expires_at <= clock():
@@ -255,6 +307,8 @@ def create_remote_app(
         if (request.method, request.url.path) not in _PUBLIC_ROUTES:
             session = current_session(request)
             if session is None:
+                if request.method == "GET" and request.url.path == CAR_PAGE:
+                    return RedirectResponse("/", status_code=303)  # A bookmark: sign in first.
                 return _error(401, "login_required")
             request.state.session = session
         return await call_next(request)
@@ -262,7 +316,7 @@ def create_remote_app(
     @app.middleware("http")
     async def boundary(request: Request, call_next):
         response = await admit(request, call_next)
-        response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("Cache-Control", "no-store")
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -294,7 +348,8 @@ def create_remote_app(
             logger.warning("remote login rejected")
             return _error(401, "wrong_code")
         while len(sessions) >= MAX_SESSIONS:
-            sessions.popitem(last=False)
+            _token, oldest = sessions.popitem(last=False)
+            await end_live(oldest, code=4401, reason="login required")
         token = secrets.token_urlsafe(32)
         sessions[token] = _Session(expires_at=clock() + SESSION_SECONDS)
         logger.info("remote login accepted; open sessions=%s", len(sessions))
@@ -306,6 +361,7 @@ def create_remote_app(
     @app.post("/api/logout")
     async def logout(request: Request):
         sessions.pop(request.cookies[SESSION_COOKIE], None)
+        await end_live(request.state.session, code=4401, reason="login required")
         response = JSONResponse({"ok": True})
         response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True,
                                samesite="strict")
@@ -333,8 +389,7 @@ def create_remote_app(
                 raise _Rejected(502, "chat_failed") from None
             if not reply:
                 raise _Rejected(502, "chat_failed")
-            session.history = [*messages, {"role": "assistant", "content": reply}][
-                -MAX_HISTORY_MESSAGES:]
+            session.remember(text, reply)
         reply_id = secrets.token_urlsafe(9)
         session.replies[reply_id] = reply
         while len(session.replies) > MAX_REPLIES:
@@ -370,6 +425,47 @@ def create_remote_app(
             raise _Rejected(502, "speech_failed") from None
         return Response(encode_wav(sample_rate, audio), media_type="audio/wav")
 
+    @app.get("/car/scene.json")
+    async def car_scene():
+        return {**await asyncio.to_thread(services.car_scene), "live": LIVE_ROUTE}
+
+    @app.get("/render/web/{rel_path:path}")
+    async def page_file(request: Request, rel_path: str):
+        # The other pages in this directory belong to the desktop.
+        is_car_page = request.url.path == CAR_PAGE
+        if rel_path.lower().endswith(".html") and not is_car_page:
+            raise _Rejected(404, "not_found")
+        response = _private_file(request, _PAGE_ROOT, rel_path, (_PAGE_ROOT,))
+        if is_car_page:
+            response.headers["Content-Security-Policy"] = _CAR_PAGE_POLICY
+        return response
+
+    @app.get("/assets/{rel_path:path}")
+    async def picture(request: Request, rel_path: str):
+        return _private_file(request, ASSET_ROOT, rel_path, _ASSET_ROOTS)
+
+    @app.websocket(LIVE_ROUTE)
+    async def live(ws: WebSocket):
+        # HTTP middleware does not see WebSockets, so this repeats its gate.
+        nonlocal live_page
+        session = current_session(ws)
+        if ws.headers.get("host", "").lower() != config.host \
+                or ws.headers.get("origin") != config.origin or session is None:
+            await ws.close(code=1008)
+            return
+        voice = LiveVoice(
+            ws, services.live, transcribe=services.transcribe, synthesize=services.synthesize,
+            conversation=session, signed_in=lambda: current_session(ws) is session,
+            allowed=lambda name: not limiter.retry_after(name))
+        previous, live_page = live_page, (session, voice)
+        if previous is not None:
+            await previous[1].close(4001, "replaced")
+        try:
+            await voice.run()
+        finally:
+            if live_page is not None and live_page[1] is voice:
+                live_page = None
+
     return app
 
 
@@ -402,7 +498,8 @@ class RemoteAccessServer:
             return None
         server = _RemoteServer(uvicorn.Config(
             create_remote_app(config, services), log_level="info", access_log=False,
-            proxy_headers=False, server_header=False, ws="none", lifespan="off",
+            proxy_headers=False, server_header=False, lifespan="off",
+            ws="auto", ws_max_size=MAX_MESSAGE_BYTES,
             timeout_graceful_shutdown=3))
         logger.warning("remote access enabled for %s on http://127.0.0.1:%s",
                        config.origin, config.port)

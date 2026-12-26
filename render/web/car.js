@@ -3,7 +3,8 @@
  *
  * renderer.js owns the character and wallpaper_scene.js owns the scene. This
  * file owns only the touch controls and how the two are fed: assets, bootstrap
- * and live events all come from the origin that served the page.
+ * and live events all come from the origin that served the page. Behind the
+ * remote login, car_voice.mjs adds the conversation.
  */
 (function () {
   "use strict";
@@ -47,11 +48,11 @@
 
   let captionsOn = true, subtitleTimer = 0;
 
-  function setSubtitle(text) {
+  function setSubtitle(text, durationMs = SUBTITLE_MS) {
     subtitle.textContent = String(text || "").trim();
     subtitle.hidden = !captionsOn || !subtitle.textContent;
     clearTimeout(subtitleTimer);
-    if (subtitle.textContent) subtitleTimer = setTimeout(() => setSubtitle(""), SUBTITLE_MS);
+    if (subtitle.textContent) subtitleTimer = setTimeout(() => setSubtitle(""), durationMs);
     window.wallpaperApp?.setSubtitle(text); // Counts as activity for the scene.
   }
 
@@ -148,6 +149,61 @@
     })();
   }
 
+  // ---- Conversation, only behind the remote login ----
+
+  const TALK_KEYS = {
+    off: "开始", connecting: "正在连接", ready: "继续", listening: "正在听",
+    thinking: "正在想", speaking: "打断",
+  };
+  const VOLUMES = [1, 2, 3, 4];
+
+  async function bindConversation(path) {
+    const { CarVoice } = await import("./car_voice.mjs");
+    const app = window.wallpaperApp;
+    const url = new URL(path, window.location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+
+    // Shared with browser_voice.mjs.
+    const VOLUME_KEY = "amadeus.browserVoice.volume";
+    let volume = Number(localStorage.getItem(VOLUME_KEY)) || 2;
+    const showVolume = () => setKey("volume", `${Math.round(volume * 100)}%`);
+    showVolume();
+
+    const voice = new CarVoice({
+      url: url.href, volume,
+      onState: (state, message) => {
+        $("talk").dataset.state = state;
+        setKey("talk", TALK_KEYS[state]);
+        $("link").textContent = state === "off" ? "语音未连接" : "语音已连接";
+        setNotice(message);
+      },
+      onHeard: (text) => setSubtitle(`“${text}”`),
+      onCaption: setSubtitle,
+      onSpeak: (intent) => {
+        app.wake(); // She may be out of the foreground in an ambient scene.
+        if (intent) app.triggerCharacterIntent(intent.label, intent);
+        app.setSpeaking(true);
+      },
+      onMouth: (value) => app.setMouth(value),
+      onQuiet: () => {
+        app.setSpeaking(false);
+        app.setMouth(0);
+        app.releaseCharacter({ presentation_handoff: "after_speech" });
+      },
+      onLoginRequired: () => window.location.assign("/"),
+    });
+    $("talk").onclick = () => voice.tap();
+    $("volume").onclick = () => {
+      volume = VOLUMES.find((value) => value > volume) ?? VOLUMES[0];
+      localStorage.setItem(VOLUME_KEY, volume);
+      voice.volume = volume;
+      showVolume();
+    };
+    $("leave").onclick = () => window.location.assign("/");
+    $("link").textContent = "语音未连接";
+    for (const id of ["talk", "volume", "leave"]) $(id).hidden = false;
+  }
+
   // ---- Start ----
 
   function applyRenderDefaults() {
@@ -206,7 +262,7 @@
     const poll = setInterval(() => {
       if (window.renderApp._sprite.sprite.texture.width <= 1) return;
       clearInterval(poll);
-      setNotice("");
+      if (notice.textContent === "正在加载角色…") setNotice("");
     }, 250);
   }
 
@@ -233,7 +289,8 @@
     bindControls(scene.calls);
     if (scene.characterInstalled) watchFirstFrame();
     else setNotice("没有可用的角色素材包，目前只显示场景。");
-    connect();
+    if (scene.live) await bindConversation(scene.live);
+    else connect();
   }
 
   $("start").onclick = () => {

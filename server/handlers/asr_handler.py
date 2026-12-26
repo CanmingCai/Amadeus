@@ -119,6 +119,14 @@ class AsrHandler(RequestHandler):
             return await self._stop(params)
         return None
 
+    async def prepare_transcription(self) -> None:
+        """Load the recognizer ahead of ``transcribe_audio``."""
+        if await self._ensure_asr_manager() is None:
+            raise RuntimeError("ASR manager unavailable")
+        self._prepare_asr_backend()
+        if not self._active and not self._transcriptions:
+            self.schedule_unload()
+
     async def transcribe_audio(self, audio) -> str | None:
         """Transcribe supplied PCM without touching the listener or its routing."""
         self._transcriptions += 1

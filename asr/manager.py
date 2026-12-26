@@ -186,6 +186,59 @@ class _SpeculativeTranscription:
         )
         return text
 
+def capture_settings() -> dict:
+    """Endpointing for one utterance, shared by every microphone."""
+    return dict(
+        threshold=_VAD_THRESHOLD,
+        timeout_s=_LISTEN_TIMEOUT,
+        min_silence_ms=_SILENCE_MS,
+        speech_pad_ms=_SPEECH_PAD_MS,
+        min_speech_ms=_MIN_SPEECH_MS,
+        max_speech_sec=_MAX_SPEECH_SEC,
+        preroll_ms=_PREROLL_MS,
+        energy_end_rms=_ENERGY_END_RMS,
+        energy_end_ms=_ENERGY_END_MS,
+        energy_start_rms=_ENERGY_START_RMS,
+    )
+
+
+def load_vad() -> tuple[object | None, str | None]:
+    """Load one Silero VAD; return (model, reason it is broken).
+
+    The model keeps recurrent state, so each concurrent listener needs its own.
+    """
+    try:
+        from silero_vad import load_silero_vad
+    except ModuleNotFoundError as exc:
+        if exc.name != "silero_vad":
+            # silero present but one of its dependencies (torch) is
+            # missing/broken — surface it instead of faking absence.
+            raise
+        # T2 install: the vad tier is absent; energy endpointing is the
+        # documented degradation for this tier.
+        logger.info(
+            "[ASR] silero-vad not installed (T2 voice tier); "
+            "ASR capture uses energy endpointing "
+            "(add `--extra vad` and a Torch build to `uv sync` for VAD endpointing and barge-in)"
+        )
+        return None, None
+    try:
+        model = load_silero_vad()
+        model.eval()
+        logger.info("[ASR] Silero VAD loaded")
+        return model, None
+    except Exception as e:
+        # Installed but failed to load: that is a broken environment,
+        # not supported absence. Record it as an observable degraded
+        # state instead of silently pretending the tier is missing.
+        logger.error(
+            "[ASR] Silero VAD present but failed to load "
+            "(DEGRADED to energy endpointing): %s",
+            e,
+        )
+        return None, str(e)
+
+
 def _build_backend(name: str):
     """Compatibility alias for the public backend registry."""
     return create_asr_backend(name)
@@ -399,38 +452,7 @@ class ASRManager:
             return True
 
     def _init_vad(self) -> None:
-        self._vad_degraded: str | None = None
-        try:
-            from silero_vad import load_silero_vad
-        except ModuleNotFoundError as exc:
-            if exc.name != "silero_vad":
-                # silero present but one of its dependencies (torch) is
-                # missing/broken — surface it instead of faking absence.
-                raise
-            # T2 install: the vad tier is absent; energy endpointing is the
-            # documented degradation for this tier.
-            self._vad_model = None
-            logger.info(
-                "[ASR] silero-vad not installed (T2 voice tier); "
-                "ASR capture uses energy endpointing "
-                "(add `--extra vad` and a Torch build to `uv sync` for VAD endpointing and barge-in)"
-            )
-            return
-        try:
-            self._vad_model = load_silero_vad()
-            self._vad_model.eval()
-            logger.info("[ASR] Silero VAD loaded")
-        except Exception as e:
-            # Installed but failed to load: that is a broken environment,
-            # not supported absence. Record it as an observable degraded
-            # state instead of silently pretending the tier is missing.
-            self._vad_model = None
-            self._vad_degraded = str(e)
-            logger.error(
-                "[ASR] Silero VAD present but failed to load "
-                "(DEGRADED to energy endpointing): %s",
-                e,
-            )
+        self._vad_model, self._vad_degraded = load_vad()
 
     # ------------------------------------------------------------------
     # 公开接口（与历史版本兼容）
@@ -582,16 +604,7 @@ class ASRManager:
             )
             audio = mic_service.capture_utterance(
                 vad_model=self._vad_model,
-                threshold=_VAD_THRESHOLD,
-                timeout_s=_LISTEN_TIMEOUT,
-                min_silence_ms=_SILENCE_MS,
-                speech_pad_ms=_SPEECH_PAD_MS,
-                min_speech_ms=_MIN_SPEECH_MS,
-                max_speech_sec=_MAX_SPEECH_SEC,
-                preroll_ms=_PREROLL_MS,
-                energy_end_rms=_ENERGY_END_RMS,
-                energy_end_ms=_ENERGY_END_MS,
-                energy_start_rms=_ENERGY_START_RMS,
+                **capture_settings(),
                 handoff_max_capture_sec=_HANDOFF_MAX_CAPTURE_SEC,
                 block_mic_fn=_should_block_mic,
                 on_speech_start=speech_started,

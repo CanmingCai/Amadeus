@@ -9,9 +9,9 @@ Model 3，**尚未在实车上测试**。
 - 页面只访问提供它的那个来源，不写死本机地址：
   - `GET /car/scene.json`：场景和角色的初始化调用，素材都是 `/assets/...` 形式。
   - `GET /render/web/*`、`GET /assets/*`：脚本与素材。
-  - `/ws`（可选）：只读取 `render.*` 事件。连不上时仍显示画面。
-- 页面不处理登录、录音和声音。后端仍只监听本机；从车上打开需要另外的带登录远程入口，
-  见 [本机认证说明](local_instance_authentication.md)。
+  - `/ws`（可选，仅桌面后端）：只读取 `render.*` 事件。连不上时仍显示画面。
+- 从车上打开要经过[带登录的远程入口](remote_access.md)。它在 `scene.json` 中给出 `live` 地址，页面据此显示
+  “对话”“音量”“返回”按钮，由 `car_voice.mjs` 处理录音、播放和口型。没有 `live` 时页面没有声音。
 
 ## 画面退路
 
@@ -24,7 +24,7 @@ Model 3，**尚未在实车上测试**。
 
 ![占位角色与字幕](screenshots/car-browser-speaking.jpg)
 
-图中人物是测试用占位图，不是正式角色素材。
+图中是没有“对话”按钮的本机预览，人物是测试用占位图，不是正式角色素材。
 
 ## 仅驻车使用
 
@@ -37,6 +37,7 @@ Model 3，**尚未在实车上测试**。
 - 贴图内存上限 512 MiB：`render/car_scene.py` 的 `CAR_FRAME_BUDGET_MIB`；
   设置了 `RENDER_FRAME_BUDGET_MIB` 时以设置为准。
 - 按钮放在左侧，方便左舵车驾驶位。
+- 她说完后等 0.4 秒再打开麦克风，避免录到车内的尾音：`car_voice.mjs` 的 `ECHO_TAIL_MS`。
 
 ## 流量
 

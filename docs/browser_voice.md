@@ -16,8 +16,8 @@ ASR and TTS backend works, including local Qwen3-ASR and GPT-SoVITS.
 
 A backend owned by the Electron app requires its per-launch credential, so this
 page cannot connect to it. The endpoint stays on loopback behind the same origin,
-credential and readiness checks as `/ws`. It does not add remote access; see
-[local instance authentication](local_instance_authentication.md).
+credential and readiness checks as `/ws`. It does not add remote access; the car
+page talks through the separate [remote entry](remote_access.md) instead.
 
 ## Behaviour
 

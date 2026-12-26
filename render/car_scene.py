@@ -102,7 +102,7 @@ def build_car_scene() -> dict[str, Any]:
     # Scenario clips are full-screen PNG sequences; the car shows their stills.
     scenario["enableFramePlayback"] = False
     scenario["maxTextureCache"] = 32
-    # The page has no sound of its own yet.
+    # The page plays only her voice.
     scenario["keyboardSfxUrl"] = ""
 
     recorder = _CallRecorder(_pack_version())

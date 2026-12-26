@@ -197,17 +197,26 @@ class ExpressionController:
             except Exception as e:
                 logger.error(f"[ExprCtrl] render_engine.set_speaking(True) failed: {e}")
 
+    @classmethod
+    def emotion_name(cls, preset: str | None) -> str:
+        """Canonical emotion for the preset of an EMO tag."""
+        name = str(preset or "").lower()
+        return cls._ALIASES.get(name, name)
+
+    @staticmethod
+    def graph_emotion(emotion: str) -> str:
+        """The emotion the character graph plays for a canonical emotion."""
+        return "sad" if emotion == "disappointed" else emotion
+
     def _dispatch_action(self, act: dict) -> None:
         atype = (act.get("type") or "").upper()
         attrs = act.get("attrs", {})
 
         if atype == "EMO":
-            preset = attrs.get("preset") or ""
-            emotion = self._ALIASES.get(preset.lower(), preset.lower()) or preset
+            emotion = self.emotion_name(attrs.get("preset"))
             if emotion:
                 if self._backend == "graph" and self._sf_animator is not None:
-                    if emotion == "disappointed":
-                        emotion = "sad"
+                    emotion = self.graph_emotion(emotion)
                     # graph 模式：neutral/normal 静默忽略，其余触发状态机
                     if emotion not in ("neutral", "normal") or getattr(self._sf_animator, "supports_neutral", False) is True:
                         self._sf_animator.trigger_expression(emotion)
