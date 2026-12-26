@@ -1,0 +1,426 @@
+"""Default-off remote entry: login, then chat and voice, and nothing else.
+
+This is a second HTTP application on its own loopback port. An HTTPS reverse
+proxy on the same computer publishes it; the desktop application on its own
+port keeps its loopback Host, Origin and token checks and is never published.
+
+The boundary is structural. This application has no route to the desktop
+WebSocket, files, settings, Work or Providers, and its chat calls the selected
+model with text only. A remote message therefore cannot start a task, whatever
+the model answers. See docs/remote_access.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import hmac
+import io
+import json
+import logging
+import re
+import secrets
+import socket
+import time
+import wave
+from collections import OrderedDict, deque
+from collections.abc import Awaitable, Callable, MutableMapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import numpy as np
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from config.environment import EnvironmentReader
+
+logger = logging.getLogger(__name__)
+
+ENABLED_ENV = "AMADEUS_REMOTE_ENABLED"
+ORIGIN_ENV = "AMADEUS_REMOTE_ORIGIN"
+CODE_HASH_ENV = "AMADEUS_REMOTE_CODE_HASH"
+PORT_ENV = "AMADEUS_REMOTE_PORT"
+DEFAULT_PORT = 17780
+
+# "__Host-" makes the browser itself refuse the cookie without HTTPS.
+SESSION_COOKIE = "__Host-amadeus-remote"
+SESSION_SECONDS = 24 * 60 * 60
+MAX_SESSIONS = 5
+
+MAX_JSON_BYTES = 16 * 1024
+MAX_CHAT_CHARS = 2000
+MAX_HISTORY_MESSAGES = 20
+MAX_REPLIES = 10
+SAMPLE_RATE = 16000
+MAX_AUDIO_SECONDS = 30
+MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * MAX_AUDIO_SECONDS + 4096
+
+# (requests, seconds). One owner uses this entry, so limits are shared by all
+# sessions: signing in again does not buy a fresh allowance.
+RATE_LIMITS = {
+    "login": (10, 15 * 60),
+    "chat": (20, 60),
+    "transcribe": (20, 60),
+    "speech": (30, 60),
+}
+
+# No I, L, O or U: the code is read off one screen and typed on another.
+_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_CODE_LENGTH = 16
+_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_PUBLIC_ROUTES = {("GET", "/"), ("POST", "/api/login")}
+_PAGE = Path(__file__).with_name("remote_access.html")
+
+
+class RemoteAccessConfigurationError(ValueError):
+    """The remote entry was enabled with missing or unsafe settings."""
+
+
+def generate_access_code() -> str:
+    raw = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(_CODE_LENGTH))
+    return "-".join(raw[index:index + 4] for index in range(0, _CODE_LENGTH, 4))
+
+
+def hash_access_code(code: str) -> str:
+    # Codes are generated with 80 random bits, never chosen by a person, so a
+    # plain digest is enough: there is no dictionary to try against it.
+    normalized = re.sub(r"[\s-]", "", str(code)).upper()
+    return "sha256:" + hashlib.sha256(normalized.encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteAccessConfig:
+    origin: str
+    host: str
+    code_hash: str = field(repr=False)
+    port: int = DEFAULT_PORT
+
+    @classmethod
+    def from_environment(cls, environment: EnvironmentReader) -> "RemoteAccessConfig | None":
+        """Return None when off. Enabled with a bad value is an error, not a default."""
+        if not environment.boolean(ENABLED_ENV, False):
+            return None
+        origin = environment.string(ORIGIN_ENV).strip().lower().rstrip("/")
+        parts = urlsplit(origin)
+        if parts.scheme != "https" or not parts.hostname or origin != f"https://{parts.netloc}" \
+                or "@" in parts.netloc:
+            raise RemoteAccessConfigurationError(
+                f"{ORIGIN_ENV} must be an https address without a path, "
+                "such as https://amadeus.example.com")
+        code_hash = environment.secret(CODE_HASH_ENV)
+        if not _HASH_RE.fullmatch(code_hash):
+            raise RemoteAccessConfigurationError(
+                f"{CODE_HASH_ENV} must be the value printed by python -m server.remote_access")
+        port = environment.integer(PORT_ENV, DEFAULT_PORT)
+        if not 1 <= port <= 65535:
+            raise RemoteAccessConfigurationError(f"{PORT_ENV} must be from 1 to 65535")
+        return cls(origin=origin, host=parts.netloc, code_hash=code_hash, port=port)
+
+
+def clear_inherited_remote_environment(environ: MutableMapping[str, str]) -> None:
+    """Keep the login digest out of Provider and model child processes."""
+    environ.pop(CODE_HASH_ENV, None)
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteServices:
+    """Everything a signed-in remote client can reach."""
+
+    chat: Callable[[list[dict[str, str]]], Awaitable[str]]
+    transcribe: Callable[[np.ndarray], Awaitable[str | None]]
+    # None when speech synthesis is disabled on this computer.
+    synthesize: Callable[[str], Awaitable[tuple[int, np.ndarray]]] | None
+
+
+@dataclass(eq=False)
+class _Session:
+    expires_at: float
+    history: list[dict[str, str]] = field(default_factory=list)
+    replies: OrderedDict[str, str] = field(default_factory=OrderedDict)
+    chat_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+class _RateLimiter:
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._used: dict[str, deque[float]] = {name: deque() for name in RATE_LIMITS}
+
+    def retry_after(self, name: str) -> int:
+        """Count this request, or return the seconds to wait if it is over the limit."""
+        limit, window = RATE_LIMITS[name]
+        used, now = self._used[name], self._clock()
+        while used and used[0] <= now - window:
+            used.popleft()
+        if len(used) >= limit:
+            return max(1, int(used[0] + window - now) + 1)
+        used.append(now)
+        return 0
+
+
+class _Rejected(Exception):
+    def __init__(self, status: int, error: str, *, retry_after: int = 0) -> None:
+        self.status = status
+        self.error = error
+        self.retry_after = retry_after
+
+
+def _error(status: int, error: str, *, retry_after: int = 0) -> JSONResponse:
+    headers = {"Retry-After": str(retry_after)} if retry_after else None
+    return JSONResponse({"error": error}, status_code=status, headers=headers)
+
+
+async def _read_body(request: Request, limit: int) -> bytes:
+    # Count received bytes; Content-Length is only the client's claim.
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise _Rejected(413, "too_large")
+    return bytes(body)
+
+
+async def _read_text_field(request: Request, name: str) -> str:
+    try:
+        value = json.loads(await _read_body(request, MAX_JSON_BYTES))[name]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        value = None
+    if not isinstance(value, str) or not value.strip():
+        raise _Rejected(400, "invalid_request")
+    return value.strip()
+
+
+def decode_wav(body: bytes) -> np.ndarray:
+    """Decode the one accepted recording format into 16 kHz float PCM."""
+    try:
+        with wave.open(io.BytesIO(body)) as recording:
+            if (recording.getnchannels(), recording.getsampwidth(),
+                    recording.getframerate()) != (1, 2, SAMPLE_RATE):
+                raise _Rejected(415, "unsupported_audio")
+            frames = recording.readframes(SAMPLE_RATE * MAX_AUDIO_SECONDS + 1)
+    except (wave.Error, EOFError):
+        raise _Rejected(415, "unsupported_audio") from None
+    samples = np.frombuffer(frames[:len(frames) // 2 * 2], dtype="<i2")
+    if not samples.size:
+        raise _Rejected(400, "empty_audio")
+    if samples.size > SAMPLE_RATE * MAX_AUDIO_SECONDS:
+        raise _Rejected(413, "too_large")
+    return samples.astype(np.float32) / 32768.0
+
+
+def encode_wav(sample_rate: int, audio: np.ndarray) -> bytes:
+    samples = np.asarray(audio).reshape(-1)
+    if samples.dtype != np.int16:
+        samples = (np.clip(samples.astype(np.float32), -1.0, 1.0) * 32767).astype(np.int16)
+    output = io.BytesIO()
+    with wave.open(output, "wb") as target:
+        target.setnchannels(1)
+        target.setsampwidth(2)
+        target.setframerate(int(sample_rate))
+        target.writeframes(samples.astype("<i2").tobytes())
+    return output.getvalue()
+
+
+def create_remote_app(
+    config: RemoteAccessConfig,
+    services: RemoteServices,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> FastAPI:
+    app = FastAPI(title="amadeus-remote", docs_url=None, redoc_url=None, openapi_url=None)
+    sessions: OrderedDict[str, _Session] = OrderedDict()
+    limiter = _RateLimiter(clock)
+
+    def require_allowance(name: str) -> None:
+        wait = limiter.retry_after(name)
+        if wait:
+            raise _Rejected(429, "rate_limited", retry_after=wait)
+
+    def current_session(request: Request) -> _Session | None:
+        token = request.cookies.get(SESSION_COOKIE, "")
+        session = sessions.get(token)
+        if session is not None and session.expires_at <= clock():
+            del sessions[token]
+            return None
+        return session
+
+    async def admit(request: Request, call_next) -> Response:
+        """One gate for every path, including paths that do not exist."""
+        if request.headers.get("host", "").lower() != config.host:
+            return _error(421, "wrong_host")
+        if request.method not in {"GET", "HEAD"} and request.headers.get("origin") != config.origin:
+            return _error(403, "untrusted_origin")
+        if (request.method, request.url.path) not in _PUBLIC_ROUTES:
+            session = current_session(request)
+            if session is None:
+                return _error(401, "login_required")
+            request.state.session = session
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def boundary(request: Request, call_next):
+        response = await admit(request, call_next)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
+
+    @app.exception_handler(_Rejected)
+    async def rejected(_request: Request, exc: _Rejected):
+        return _error(exc.status, exc.error, retry_after=exc.retry_after)
+
+    @app.get("/")
+    async def page():
+        nonce = secrets.token_urlsafe(16)
+        return Response(
+            _PAGE.read_text(encoding="utf-8").replace("__NONCE__", nonce),
+            media_type="text/html; charset=utf-8",
+            headers={"Content-Security-Policy": (
+                "default-src 'none'; connect-src 'self'; "
+                f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")},
+        )
+
+    @app.post("/api/login")
+    async def login(request: Request):
+        # Attempts are counted before the code is checked. The proxy hides the
+        # client address, so this limit is global; open sessions keep working.
+        require_allowance("login")
+        code = await _read_text_field(request, "code")
+        if not hmac.compare_digest(hash_access_code(code), config.code_hash):
+            logger.warning("remote login rejected")
+            return _error(401, "wrong_code")
+        while len(sessions) >= MAX_SESSIONS:
+            sessions.popitem(last=False)
+        token = secrets.token_urlsafe(32)
+        sessions[token] = _Session(expires_at=clock() + SESSION_SECONDS)
+        logger.info("remote login accepted; open sessions=%s", len(sessions))
+        response = JSONResponse({"ok": True})
+        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, path="/",
+                            secure=True, httponly=True, samesite="strict")
+        return response
+
+    @app.post("/api/logout")
+    async def logout(request: Request):
+        sessions.pop(request.cookies[SESSION_COOKIE], None)
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True,
+                               samesite="strict")
+        return response
+
+    @app.get("/api/status")
+    async def status():
+        return {"ok": True, "speech": services.synthesize is not None}
+
+    @app.post("/api/chat")
+    async def chat(request: Request):
+        require_allowance("chat")
+        session: _Session = request.state.session
+        text = await _read_text_field(request, "text")
+        if len(text) > MAX_CHAT_CHARS:
+            raise _Rejected(413, "too_large")
+        if session.chat_lock.locked():
+            raise _Rejected(409, "busy")
+        async with session.chat_lock:
+            messages = [*session.history, {"role": "user", "content": text}]
+            try:
+                reply = await services.chat(messages)
+            except Exception:
+                logger.exception("remote chat failed")
+                raise _Rejected(502, "chat_failed") from None
+            if not reply:
+                raise _Rejected(502, "chat_failed")
+            session.history = [*messages, {"role": "assistant", "content": reply}][
+                -MAX_HISTORY_MESSAGES:]
+        reply_id = secrets.token_urlsafe(9)
+        session.replies[reply_id] = reply
+        while len(session.replies) > MAX_REPLIES:
+            session.replies.popitem(last=False)
+        return {"reply_id": reply_id, "text": reply}
+
+    @app.post("/api/transcribe")
+    async def transcribe(request: Request):
+        require_allowance("transcribe")
+        audio = decode_wav(await _read_body(request, MAX_AUDIO_BYTES))
+        try:
+            text = await services.transcribe(audio)
+        except Exception:
+            logger.exception("remote transcription failed")
+            raise _Rejected(502, "transcribe_failed") from None
+        return {"text": str(text or "").strip()}
+
+    @app.post("/api/speech")
+    async def speech(request: Request):
+        # Speaks a reply from this session by id. Arbitrary text is refused so
+        # the character voice is not a general synthesis service.
+        require_allowance("speech")
+        session: _Session = request.state.session
+        text = session.replies.get(await _read_text_field(request, "reply_id"))
+        if text is None:
+            raise _Rejected(404, "unknown_reply")
+        if services.synthesize is None:
+            raise _Rejected(503, "speech_disabled")
+        try:
+            sample_rate, audio = await services.synthesize(text)
+        except Exception:
+            logger.exception("remote speech failed")
+            raise _Rejected(502, "speech_failed") from None
+        return Response(encode_wav(sample_rate, audio), media_type="audio/wav")
+
+    return app
+
+
+class _RemoteServer(uvicorn.Server):
+    @contextlib.contextmanager
+    def capture_signals(self):
+        # The desktop server in this process owns the signal handlers.
+        yield
+
+
+class RemoteAccessServer:
+    """Own the remote listener; its failure must not stop the desktop backend."""
+
+    def __init__(self, server: _RemoteServer, listener: socket.socket) -> None:
+        self._server = server
+        self._listener = listener
+        self._task = asyncio.create_task(server.serve(sockets=[listener]))
+
+    @classmethod
+    def start(cls, config: RemoteAccessConfig,
+              services: RemoteServices) -> "RemoteAccessServer | None":
+        # Bind here: uvicorn exits the whole process when its own bind fails.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(("127.0.0.1", config.port))
+        except OSError as exc:
+            listener.close()
+            logger.error("remote access stays off: port %s is unavailable (%s)",
+                         config.port, exc)
+            return None
+        server = _RemoteServer(uvicorn.Config(
+            create_remote_app(config, services), log_level="info", access_log=False,
+            proxy_headers=False, server_header=False, ws="none", lifespan="off",
+            timeout_graceful_shutdown=3))
+        logger.warning("remote access enabled for %s on http://127.0.0.1:%s",
+                       config.origin, config.port)
+        return cls(server, listener)
+
+    async def close(self) -> None:
+        self._server.should_exit = True
+        await asyncio.gather(self._task, return_exceptions=True)
+        self._listener.close()
+
+
+def main() -> None:
+    code = generate_access_code()
+    print("Access code (type this in the car; it is not stored anywhere):")
+    print(f"  {code}")
+    print("Add this line to .env:")
+    print(f"  {CODE_HASH_ENV}={hash_access_code(code)}")
+
+
+if __name__ == "__main__":
+    main()

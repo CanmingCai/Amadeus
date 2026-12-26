@@ -63,3 +63,8 @@ Partial or weak credentials fail at startup. Binding beyond loopback is not a
 supported consequence of this local scheme; remote access requires a separate
 threat model, transport security, durable identity, rate limits, and explicit
 user/session isolation.
+
+The experimental, default-off [remote chat and voice entry](remote_access.md)
+follows that rule. It is a separate application on a separate loopback port
+with its own login, so this credential is never accepted there and the port
+described in this document must never be published.

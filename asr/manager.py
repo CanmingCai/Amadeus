@@ -228,6 +228,7 @@ class ASRManager:
         # A cancelled listener's old to_thread call can settle after a new one.
         self._recognition_lock = threading.Lock()
         self._recognition_tickets: set[object] = set()
+        self._final_transcription_lock = threading.Lock()
         # 可选：投机文本回调（切片 D2，见 set_speculative_text_callback）
         self._speculative_text_fn = None
 
@@ -613,26 +614,47 @@ class ASRManager:
             # 两段式端点：短静音阶段的投机转写命中时直接复用，隐藏转写延迟
             text = speculative.consume(audio) if speculative is not None else None
             if text is None:
-                try:
-                    with asr_call_context("final"):
-                        text = self._backend.transcribe(audio, _SAMPLE_RATE, context=self.context)
-                except ASRBackendFatalError as exc:
-                    if not self._recover_backend_after_failure(exc):
-                        return None
-                    try:
-                        logger.info("[ASR] retrying captured audio after backend recovery")
-                        with asr_call_context("recovery"):
-                            text = self._backend.transcribe(audio, _SAMPLE_RATE, context=self.context)
-                    except Exception as retry_exc:
-                        logger.error("[ASR] retry after backend recovery failed: %s", retry_exc)
-                        return None
-            if is_asr_prompt_leak(text or "", context=self.context):
-                logger.warning(
-                    "[ASR] dropped context-prompt leak from recognizer: %s",
-                    protected_text(text),
-                )
-                return None
-            return text
+                text = self._transcribe_final(audio)
+            return self._without_prompt_leak(text)
         finally:
             with self._recognition_lock:
                 self._recognition_tickets.discard(ticket)
+
+    def transcribe_audio(self, audio: np.ndarray) -> Optional[str]:
+        """Transcribe 16 kHz float PCM that did not come from this computer's microphone."""
+        if not self._backend_ready.wait(timeout=120.0) or self._backend_load_err:
+            raise RuntimeError("ASR backend is unavailable")
+        ticket = object()
+        with self._recognition_lock:
+            self._recognition_tickets.add(ticket)
+        try:
+            return self._without_prompt_leak(self._transcribe_final(audio))
+        finally:
+            with self._recognition_lock:
+                self._recognition_tickets.discard(ticket)
+
+    def _transcribe_final(self, audio: np.ndarray) -> Optional[str]:
+        # The microphone and transcribe_audio() may finish an utterance together.
+        with self._final_transcription_lock:
+            try:
+                with asr_call_context("final"):
+                    return self._backend.transcribe(audio, _SAMPLE_RATE, context=self.context)
+            except ASRBackendFatalError as exc:
+                if not self._recover_backend_after_failure(exc):
+                    return None
+                try:
+                    logger.info("[ASR] retrying captured audio after backend recovery")
+                    with asr_call_context("recovery"):
+                        return self._backend.transcribe(audio, _SAMPLE_RATE, context=self.context)
+                except Exception as retry_exc:
+                    logger.error("[ASR] retry after backend recovery failed: %s", retry_exc)
+                    return None
+
+    def _without_prompt_leak(self, text: Optional[str]) -> Optional[str]:
+        if is_asr_prompt_leak(text or "", context=self.context):
+            logger.warning(
+                "[ASR] dropped context-prompt leak from recognizer: %s",
+                protected_text(text),
+            )
+            return None
+        return text

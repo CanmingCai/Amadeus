@@ -12,6 +12,8 @@ withhold sensitive reproduction material until the project owner publishes one.
 Security-relevant invariants include:
 
 - backend mutation endpoints and WebSocket sessions require per-launch local auth;
+- the default-off [remote entry](docs/remote_access.md) exposes chat and voice after login,
+  and never the desktop backend port;
 - provider output, application content, and canvas actions are untrusted input;
 - the Host alone grants permissions and commits durable work facts;
 - AUIP actions require exact session/revision authority and application receipts;

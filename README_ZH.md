@@ -874,6 +874,9 @@ Settings 不会回写 `.env`。普通模型、语音、麦克风、Provider/MCP�
 操作系统 `safeStorage` 加密。详见[配置所有权](config/README.md)与
 [本地实例认证](docs/local_instance_authentication.md)。
 
+实验性、默认关闭的[远程聊天和语音入口](docs/remote_access.md)可让其他设备的浏览器登录后，
+通过 HTTPS 与这台电脑上的 Amadeus 对话。
+
 ## 当前发布边界
 
 | 范围 | 状态 |
