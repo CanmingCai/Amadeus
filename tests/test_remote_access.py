@@ -615,6 +615,18 @@ def test_remote_microphone_never_reaches_the_shared_listener(monkeypatch):
     worker.join(5)
     assert not worker.is_alive() and heard[0] is not None and len(heard[0]) >= 30 * 512
 
+    # A pause for thought of 0.6 s does not end the sentence.
+    microphone = BrowserMicrophone()
+    capture = StreamListener().capture(microphone)
+    worker = threading.Thread(target=lambda: heard.append(capture.run()))
+    worker.start()
+    time.sleep(0.1)
+    for frame in ([tone] * 30 + [bytes(1024)] * 19) * 2 + [bytes(1024)] * 40:
+        microphone.feed(frame)
+        time.sleep(0.002)
+    worker.join(5)
+    assert len(heard[1]) >= (30 + 19 + 30) * 512
+
     ended = StreamListener().capture(BrowserMicrophone())
     ended.end()
     started = time.monotonic()

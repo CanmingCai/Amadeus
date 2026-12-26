@@ -3,7 +3,7 @@
 This is for a microphone that must stay apart from this computer's voice
 features. The shared ``MicInputService`` also feeds wake words and Main Chat,
 so audio from a remote client must never be published there. Endpointing is the
-same code with the same settings.
+same code with the same settings, except for a longer pause before a turn ends.
 """
 
 from __future__ import annotations
@@ -14,6 +14,17 @@ import numpy as np
 
 from asr import manager
 from asr.mic_input_service import MicInputService
+
+# Speech has pauses. The desktop defaults (350 and 450 ms) end a turn at a comma;
+# on an RTX 3080, 800 ms kept such sentences whole and answered about 0.3 s later.
+_MIN_END_SILENCE_MS = 800
+
+
+def _capture_settings() -> dict:
+    settings = manager.capture_settings()
+    for name in ("min_silence_ms", "energy_end_ms"):
+        settings[name] = max(settings[name], _MIN_END_SILENCE_MS)
+    return settings
 
 
 class _SuppliedInput(MicInputService):
@@ -47,7 +58,7 @@ class UtteranceCapture:
         try:
             return self._input.capture_utterance(
                 vad_model=self._listener.vad_model(), consume_handoff=False,
-                **manager.capture_settings())
+                **_capture_settings())
         finally:
             self._input.end()
 
