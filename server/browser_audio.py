@@ -39,7 +39,7 @@ _CAPTURE_READ_TIMEOUT_SECONDS = 0.25
 _CAPTURE_BUFFER_BYTES = 2 * CAPTURE_SAMPLE_RATE * 2
 
 
-class _BrowserMicrophone:
+class BrowserMicrophone:
     """PyAudio-shaped blocking reader over received microphone frames."""
 
     def __init__(self) -> None:
@@ -95,7 +95,7 @@ class _BrowserLink:
 
     def __init__(self, ws: Any) -> None:
         self.ws = ws
-        self.microphone = _BrowserMicrophone()
+        self.microphone = BrowserMicrophone()
         self._loop = asyncio.get_running_loop()
         self._pending = bytearray()
         self._pending_rate = 0
