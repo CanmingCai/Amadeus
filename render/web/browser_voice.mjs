@@ -6,11 +6,18 @@ const talk = document.getElementById('talk')
 const stop = document.getElementById('stop')
 const statusLine = document.getElementById('status')
 const log = document.getElementById('log')
+const volume = document.getElementById('volume')
+const VOLUME_KEY = 'amadeus.browserVoice.volume'
 
 let control, audio, sessionId, reply
 let turnId = ''
 let recording = false
 const pending = new Map()
+
+function applyVolume() {
+  document.getElementById('volume-value').textContent = `${Math.round(volume.value * 100)}%`
+  if (audio) audio.volume = Number(volume.value)
+}
 
 const showStatus = text => { statusLine.textContent = text }
 
@@ -107,7 +114,7 @@ async function connect() {
   const base = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`
   showStatus('正在连接…')
   await connectControl(`${base}/ws`)
-  audio = new BrowserAudio({ url: `${base}/audio/ws`, onClose: reason => disconnect(`语音连接已断开（${reason}）`) })
+  audio = new BrowserAudio({ url: `${base}/audio/ws`, volume: Number(volume.value), onClose: reason => disconnect(`语音连接已断开（${reason}）`) })
   await audio.open()
   const { current_session_id: current } = await request('session.list')
   sessionId = current || (await request('session.create')).current_session_id
@@ -158,3 +165,10 @@ stop.onclick = async () => {
     showStatus('已停止。')
   } catch (error) { fail(error) }
 }
+
+volume.value = localStorage.getItem(VOLUME_KEY) ?? volume.value
+volume.oninput = () => {
+  localStorage.setItem(VOLUME_KEY, volume.value)
+  applyVolume()
+}
+applyVolume()

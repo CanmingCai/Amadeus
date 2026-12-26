@@ -38,6 +38,10 @@ _DEFAULT_BUFFER_SECONDS = 12.0
 _HANDOFF_MAX_CAPTURE_SEC = 5.0
 _ENERGY_END_RMS = 0.008
 _ENERGY_END_MS = 450
+# A remote microphone sets its own level, which can be far below what the
+# absolute silence threshold assumes (a car browser peaked at 9%). There, a
+# frame is also silent only when it is this much quieter than the utterance.
+_REMOTE_SILENCE_RATIO = 0.1
 
 
 def _startup_timeout_seconds() -> float:
@@ -313,6 +317,7 @@ class MicInputService:
         handoff_max_capture_sec = max(0.1, float(handoff_max_capture_sec))
         max_speech_sec = max(0.1, float(max_speech_sec))
         silence_chunks = 0
+        loudest_rms = 0.0
         # A handoff starts with buffered speech, so ``speech_started`` alone
         # cannot prove that this fresh Conversation VAD iterator owns the live
         # utterance.  Keep the short recovery watchdog until this iterator sees
@@ -441,6 +446,7 @@ class MicInputService:
                     speech_times = []
                     capture_started_at = time.monotonic()
                     silence_chunks = 0
+                    loudest_rms = 0.0
                     if on_speech_start is not None:
                         try:
                             on_speech_start()
@@ -466,7 +472,13 @@ class MicInputService:
                     speech_chunks.append(chunk_np)
                     speech_raw_chunks.append(frame.raw_audio if frame.raw_audio is not None else chunk_np)
                     speech_times.append(frame.timestamp)
-                    if frame.rms <= energy_end_rms:
+                    loudest_rms = max(loudest_rms, frame.rms)
+                    silence_rms = energy_end_rms
+                    # Without VAD this is the only endpoint, so it must also
+                    # work over steady noise and stays absolute.
+                    if capture is not None and vad_iter is not None:
+                        silence_rms = min(energy_end_rms, loudest_rms * _REMOTE_SILENCE_RATIO)
+                    if frame.rms <= silence_rms:
                         silence_chunks += 1
                         if (
                             probable_end_chunks

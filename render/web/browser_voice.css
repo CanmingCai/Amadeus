@@ -6,6 +6,9 @@ h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
 #log { flex: 1; overflow-y: auto; font-size: 1.25rem; line-height: 1.6; }
 #log p { margin: 0 0 .75rem; white-space: pre-wrap; }
 #log .user { color: #f0c987; }
+.volume { display: flex; align-items: center; gap: 1rem; }
+.volume input { flex: 1; height: 3rem; accent-color: #70bfae; }
+.volume output { min-width: 3.5rem; text-align: right; }
 .actions { display: flex; gap: 1rem; }
 button { min-height: 5rem; flex: 1; border: 1px solid #28574f; border-radius: 1rem; background: #12302f; color: inherit; font: inherit; font-size: 1.5rem; }
 #talk { flex: 3; }

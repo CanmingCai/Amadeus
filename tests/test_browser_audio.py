@@ -192,6 +192,44 @@ def test_an_utterance_does_not_continue_on_another_microphone(page):
     assert result == [None]
 
 
+def test_quiet_microphone_is_not_cut_off_within_a_sentence(page, monkeypatch):
+    class Vad:
+        def __init__(self, *_args, **_kwargs):
+            self.speaking = False
+
+        def __call__(self, chunk, return_seconds=False):
+            was_speaking, self.speaking = self.speaking, bool(np.any(chunk))
+            if self.speaking != was_speaking:
+                return {"start": 0} if self.speaking else {"end": 0}
+
+        def reset_states(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "silero_vad", SimpleNamespace(VADIterator=Vad))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=lambda chunk: chunk))
+    # A car browser recorded speech peaking at 9%, about 0.03 RMS. Soft syllables
+    # (here 0.005) then stay below the 0.008 silence threshold for over 450 ms.
+    loud, soft = _tone(10 * 512) * 0.09, _tone(20 * 512) * 0.015
+    sentence = np.concatenate([loud, soft, loud])
+    pcm = (np.concatenate([sentence, np.zeros(512)]) * 32767).astype("<i2").tobytes()
+    with page.connect() as ws:
+        ws.receive_json()
+        open_cursor = page.microphone.cursor
+
+        def cursor():
+            opened = open_cursor()
+            # Speak only once the capture listens; it does not look back.
+            ws.send_bytes(pcm)
+            return opened
+
+        monkeypatch.setattr(page.microphone, "cursor", cursor)
+        audio = page.microphone.capture_utterance(
+            vad_model=object(), threshold=0.5, timeout_s=5, min_silence_ms=350, speech_pad_ms=0,
+            min_speech_ms=10, max_speech_sec=30, preroll_ms=100,
+        )
+    assert audio is not None and len(audio) >= len(sentence)
+
+
 def test_newest_page_replaces_the_previous_one(page):
     with page.connect() as old:
         old.receive_json()
