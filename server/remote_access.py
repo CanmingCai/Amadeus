@@ -22,6 +22,7 @@ import io
 import json
 import logging
 import mimetypes
+import os
 import re
 import secrets
 import socket
@@ -472,6 +473,10 @@ def create_remote_app(
 def _bind(port: int) -> socket.socket:
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        if os.name == "posix":
+            # Without this, open connections keep the port busy. Not on Windows:
+            # there it would let two programs share the port.
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", port))
     except OSError:
         listener.close()
@@ -512,8 +517,10 @@ class _RemoteServer(uvicorn.Server):
             return config.http_protocol_class(
                 config=config, server_state=self.server_state, app_state=self.lifespan.state)
 
-        self.servers.append(await asyncio.get_running_loop().create_server(
-            create_protocol, sock=listener, backlog=config.backlog))
+        # Drop the closed one: closing it again at shutdown can raise and leave
+        # this one open.
+        self.servers = [await asyncio.get_running_loop().create_server(
+            create_protocol, sock=listener, backlog=config.backlog)]
         self._listener = listener
         self._relisten_failed = False
         logger.warning("remote access is listening on port %s again", self._port)
