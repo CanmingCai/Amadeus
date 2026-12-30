@@ -742,6 +742,40 @@ def test_listener_serves_on_loopback_and_closes():
     asyncio.run(run())
 
 
+def test_entry_listens_again_after_asyncio_closes_its_listener():
+    """On Windows one reset during accept makes asyncio close the listener."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    async def run():
+        services = RemoteServices(None, None, None, None, None)
+        server = remote.RemoteAccessServer.start(_config(port), services)
+
+        async def status(client):
+            for _ in range(100):
+                try:
+                    return (await client.get("/api/status")).status_code
+                except httpx.TransportError:
+                    await asyncio.sleep(0.02)
+            raise AssertionError("the remote entry does not answer")
+
+        options = dict(trust_env=False, base_url=f"http://127.0.0.1:{port}",
+                       headers={"host": "amadeus.example.com", "origin": ORIGIN})
+        async with httpx.AsyncClient(**options) as before:
+            assert await status(before) == 401
+            for _ in range(2):
+                server._server._listener.close()
+                async with httpx.AsyncClient(**options) as fresh:
+                    assert await status(fresh) == 401
+            assert await status(before) == 401
+        await server.close()
+        with socket.socket() as probe:
+            assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+    asyncio.run(run())
+
+
 def test_busy_port_leaves_the_desktop_backend_running(caplog):
     async def run():
         with socket.socket() as occupied:
