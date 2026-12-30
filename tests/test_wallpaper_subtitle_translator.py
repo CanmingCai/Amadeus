@@ -219,3 +219,34 @@ async def test_subtitle_reasoning_effort_is_independent_of_chat(monkeypatch, eff
         assert "reasoning_effort" not in request
     else:
         assert request["reasoning_effort"] == expected
+
+
+async def test_claude_translates_when_it_is_the_only_configured_provider(monkeypatch):
+    monkeypatch.delenv("AMADEUS_SUBTITLE_TRANSLATE_PROVIDER", raising=False)
+    monkeypatch.delenv("AMADEUS_WALLPAPER_SUBTITLE_TRANSLATE_PROVIDER", raising=False)
+    monkeypatch.delenv("AMADEUS_SUBTITLE_TRANSLATE_MODEL", raising=False)
+    for key in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setattr(translator.settings, key, "")
+    monkeypatch.setattr(translator.settings, "ANTHROPIC_API_KEY", "synthetic-key")
+    monkeypatch.setattr(translator.settings, "ANTHROPIC_MODEL_NAME", "synthetic-claude")
+    loop_thread = threading.get_ident()
+    requests = []
+    reply = SimpleNamespace(stop_reason="end_turn", content=[
+        SimpleNamespace(type="thinking", thinking=""),
+        SimpleNamespace(type="text", text="准备好了。")])
+
+    def create(**kwargs):
+        assert threading.get_ident() != loop_thread
+        requests.append(kwargs)
+        return reply
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    monkeypatch.setattr(translator, "_get_anthropic_client", lambda *_: client)
+    assert await translator.translate_presentation_subtitle("準備できたわ。") == "准备好了。"
+    assert requests[0]["model"] == "synthetic-claude"
+    assert "Simplified Chinese" in requests[0]["system"]
+    # Sampling parameters are rejected by current Claude models.
+    assert "temperature" not in requests[0]
+    # A cut-off or declined caption is not shown.
+    reply.stop_reason = "refusal"
+    assert await translator.translate_presentation_subtitle("準備できたわ。") == ""

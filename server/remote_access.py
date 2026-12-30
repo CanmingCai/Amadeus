@@ -469,7 +469,55 @@ def create_remote_app(
     return app
 
 
+def _bind(port: int) -> socket.socket:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.bind(("127.0.0.1", port))
+    except OSError:
+        listener.close()
+        raise
+    return listener
+
+
 class _RemoteServer(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config, listener: socket.socket) -> None:
+        super().__init__(config)
+        self._listener = listener
+        self._port = listener.getsockname()[1]
+        self._relisten_failed = False
+
+    async def on_tick(self, counter: int) -> bool:
+        should_exit = await super().on_tick(counter)
+        if not should_exit and self._listener.fileno() == -1:
+            await self._relisten()
+        return should_exit
+
+    async def _relisten(self) -> None:
+        """Listen again after asyncio closed the listener.
+
+        On Windows, asyncio closes it for good when one client resets while
+        its connection is being accepted. Open connections are not affected.
+        """
+        try:
+            listener = _bind(self._port)
+        except OSError as exc:
+            if not self._relisten_failed:
+                logger.error("remote access cannot listen on port %s again yet (%s)",
+                             self._port, exc)
+            self._relisten_failed = True
+            return
+        config = self.config
+
+        def create_protocol() -> asyncio.Protocol:
+            return config.http_protocol_class(
+                config=config, server_state=self.server_state, app_state=self.lifespan.state)
+
+        self.servers.append(await asyncio.get_running_loop().create_server(
+            create_protocol, sock=listener, backlog=config.backlog))
+        self._listener = listener
+        self._relisten_failed = False
+        logger.warning("remote access is listening on port %s again", self._port)
+
     @contextlib.contextmanager
     def capture_signals(self):
         # The desktop server in this process owns the signal handlers.
@@ -488,11 +536,9 @@ class RemoteAccessServer:
     def start(cls, config: RemoteAccessConfig,
               services: RemoteServices) -> "RemoteAccessServer | None":
         # Bind here: uvicorn exits the whole process when its own bind fails.
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            listener.bind(("127.0.0.1", config.port))
+            listener = _bind(config.port)
         except OSError as exc:
-            listener.close()
             logger.error("remote access stays off: port %s is unavailable (%s)",
                          config.port, exc)
             return None
@@ -500,7 +546,7 @@ class RemoteAccessServer:
             create_remote_app(config, services), log_level="info", access_log=False,
             proxy_headers=False, server_header=False, lifespan="off",
             ws="auto", ws_max_size=MAX_MESSAGE_BYTES,
-            timeout_graceful_shutdown=3))
+            timeout_graceful_shutdown=3), listener)
         logger.warning("remote access enabled for %s on http://127.0.0.1:%s",
                        config.origin, config.port)
         return cls(server, listener)

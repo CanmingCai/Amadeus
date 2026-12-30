@@ -318,7 +318,7 @@ behaves as follows:
 | VN companion (VN Player client) | `VN_LLM_PROVIDER` | Does not read Main Chat; defaults to DeepSeek. Without a DeepSeek key, VN model calls fail with `deepseek API key is not configured` and base-pack reactions report `model_unavailable`. |
 | VN speech translation (VN TTS bridge) | `VN_TTS_TRANSLATE_PROVIDER` | Does not read Main Chat; empty means DeepSeek. Without a DeepSeek key the bridge job fails, so a reaction that needs Chinese-to-Japanese translation is not spoken. |
 | VN subtitle translation (VN TTS bridge) | `VN_SUBTITLE_TRANSLATE_PROVIDER` | Does not read Main Chat; empty means DeepSeek. Without a DeepSeek key the line is marked failed and shows no Chinese subtitle. |
-| Wallpaper and Chat subtitle translator | `AMADEUS_SUBTITLE_TRANSLATE_PROVIDER` (`.env` only) | Does not read Main Chat; `auto` (default) tries DeepSeek, Gemini, then OpenAI-compatible, in that order, among those with a key set. With no key the translation is empty and no subtitle appears. |
+| Wallpaper and Chat subtitle translator | `AMADEUS_SUBTITLE_TRANSLATE_PROVIDER` (`.env` only) | Does not read Main Chat; `auto` (default) tries DeepSeek, Gemini, OpenAI-compatible, then Anthropic, in that order, among those with a key set. Anthropic uses `ANTHROPIC_MODEL_NAME` unless `AMADEUS_SUBTITLE_TRANSLATE_MODEL` is set. With no key the translation is empty and no subtitle appears. |
 
 Recommended setup: enter `DEEPSEEK_API_KEY`, then set **Provider override** to
 **DeepSeek** for Work observer, AUIP narration, AUIP action decision and Browser

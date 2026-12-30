@@ -121,7 +121,7 @@ def _resolve_config(*, target_language: str | None = None) -> SubtitleTranslator
         or os.environ.get("AMADEUS_WALLPAPER_SUBTITLE_TRANSLATE_PROVIDER")
         or "auto"
     ).strip().lower()
-    if provider not in {"auto", "deepseek", "gemini", "openai"}:
+    if provider not in {"auto", "deepseek", "gemini", "openai", "anthropic"}:
         provider = "auto"
 
     timeout_s = _env_float("AMADEUS_SUBTITLE_TRANSLATE_TIMEOUT", 8.0)
@@ -152,6 +152,9 @@ def _config_for_provider(base: SubtitleTranslatorConfig, provider: str) -> Subti
     elif provider == "gemini":
         model = model_override or getattr(settings, "GEMINI_MODEL_NAME", "gemini-2.5-flash")
         base_url = base_url_override or "https://generativelanguage.googleapis.com/v1beta"
+    elif provider == "anthropic":
+        model = model_override or settings.ANTHROPIC_MODEL_NAME
+        base_url = base_url_override or settings.ANTHROPIC_BASE_URL or "https://api.anthropic.com"
     else:
         provider = "deepseek"
         model = model_override or getattr(settings, "DEEPSEEK_MODEL_NAME", "deepseek-flash")
@@ -168,7 +171,7 @@ def _config_for_provider(base: SubtitleTranslatorConfig, provider: str) -> Subti
 
 
 def _provider_order(provider: str) -> list[str]:
-    if provider in {"deepseek", "gemini", "openai"}:
+    if provider in {"deepseek", "gemini", "openai", "anthropic"}:
         return [provider]
     order: list[str] = []
     if getattr(settings, "DEEPSEEK_API_KEY", ""):
@@ -177,12 +180,16 @@ def _provider_order(provider: str) -> list[str]:
         order.append("gemini")
     if getattr(settings, "OPENAI_API_KEY", ""):
         order.append("openai")
+    if getattr(settings, "ANTHROPIC_API_KEY", ""):
+        order.append("anthropic")
     return order or ["deepseek"]
 
 
 async def _translate_with_config(text: str, config: SubtitleTranslatorConfig) -> str:
     if config.provider == "gemini":
         return await _translate_gemini(text, config)
+    if config.provider == "anthropic":
+        return await _translate_anthropic(text, config)
     return await _translate_openai_compatible(text, config)
 
 
@@ -225,6 +232,29 @@ async def _translate_openai_compatible(text: str, config: SubtitleTranslatorConf
         return str(response.choices[0].message.content or "")
     except Exception:
         return ""
+
+
+async def _translate_anthropic(text: str, config: SubtitleTranslatorConfig) -> str:
+    api_key = settings.ANTHROPIC_API_KEY
+    if not api_key:
+        raise RuntimeError("anthropic API key is not configured")
+
+    def request():
+        client = _get_anthropic_client(api_key, config.base_url)
+        return client.messages.create(
+            model=config.model,
+            system=_system_prompt(config),
+            messages=[{"role": "user", "content": text}],
+            # Thinking counts toward this cap, so leave room beyond the caption.
+            max_tokens=max(1024, config.max_tokens),
+            output_config={"effort": "low"},
+            timeout=config.timeout_s,
+        )
+
+    response = await asyncio.to_thread(request)
+    if response.stop_reason != "end_turn":
+        raise RuntimeError(f"anthropic stopped with {response.stop_reason}")
+    return "".join(block.text for block in response.content if block.type == "text")
 
 
 async def _translate_gemini(text: str, config: SubtitleTranslatorConfig) -> str:
@@ -285,6 +315,18 @@ def _get_openai_client(provider: str, api_key: str, base_url: str):
         )
         client = OpenAI(api_key=api_key, base_url=base_url, http_client=http_client)
         _CLIENTS[key] = client
+        return client
+
+
+def _get_anthropic_client(api_key: str, base_url: str):
+    key = ("anthropic", base_url)
+    with _CLIENTS_LOCK:
+        client = _CLIENTS.get(key)
+        if client is None:
+            from anthropic import Anthropic
+
+            # A caption that needs a retry is already late for its sentence.
+            client = _CLIENTS[key] = Anthropic(api_key=api_key, base_url=base_url, max_retries=0)
         return client
 
 
